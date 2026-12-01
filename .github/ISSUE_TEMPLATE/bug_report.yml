@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a reproducible problem with A2A_Link
+title: "bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Before submitting, remove credentials, private prompts, and sensitive local paths from logs.
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include the full error message if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: 1. Start ... 2. Call ... 3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, A2A_Link commit/version, and CLI involved
+      placeholder: Windows 11, Python 3.12, Claude Code
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact secrets and private information before sharing.

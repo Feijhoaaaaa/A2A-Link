@@ -1,6 +1,10 @@
 # A2A_Link
 
-Local-first coordination for Claude Code and Codex CLI. By default the balancer, API and dashboard listen on `127.0.0.1`; you can optionally serve the dashboard to trusted devices on your Tailscale tailnet. Authenticated runner routes are also available for outbound background test runners on your tailnet (see [Background test runners](#background-test-runners)).
+A2A_Link is a local-first Model Context Protocol (MCP) server and AI coding agent orchestrator for Claude Code and Codex CLI. It includes managed GitHub Issue collaboration, background test runners, task routing, and a live dashboard. The balancer stays on localhost by default; optional Tailscale routes support trusted tailnet devices.
+
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![MIT license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![GitHub issues](https://img.shields.io/github/issues/Feijhoaaaaa/A2A-Link)](https://github.com/Feijhoaaaaa/A2A-Link/issues)
 
 - **Balancer** (`balancer/`): FastAPI + SQLite. Stores tasks, 5h-window usage, capabilities, incidents, issues and background test requests. Routes tasks by load, serves a live dashboard (`/dashboard`) and the `agentctl` CLI.
 - **MCP server** (`mcp_server/`): one stdio server that both CLIs connect to natively. It exposes:
