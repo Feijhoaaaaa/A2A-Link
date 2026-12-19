@@ -26,9 +26,9 @@
 
 ### Verification
 
+- Windows full suite (Python 3.12): **789 passed, 7 skipped, 14 warnings**.
 - Full suite in a Linux container (Python 3.13): **774 passed, 11 failed, 11 skipped**. The same 11 tests fail there on unmodified 2.2.0; they depend on `ps`, process groups or Windows paths that the container does not provide.
 - The stdio profile, local approval in a real terminal, worktree isolation and the returned result were exercised end to end with a stand-in agent CLI. The panel was exercised in Chromium inside a sandboxed iframe with a minimal MCP Apps host.
-- The finished release has not been run on Windows.
 - A live connection from ChatGPT through a real tunnel has not been verified; it needs an OpenAI account, a tunnel ID and a runtime API key.
 
 ## 2.2.0 — 2026-11-27
