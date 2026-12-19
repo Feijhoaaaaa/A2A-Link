@@ -2,6 +2,11 @@ import sqlite3
 from contextlib import contextmanager
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS chatgpt_requests (
+    id TEXT PRIMARY KEY, agent TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL,
+    prompt TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending', reviewed_at INTEGER, task_id TEXT
+);
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     description TEXT,

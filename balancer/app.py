@@ -21,6 +21,7 @@ from balancer.tasklog import read_tail
 from balancer.db import get_connection, init_schema, write_tx
 from balancer.router import ProfileError, choose_agent, resolve_profile
 from balancer.test_jobs_api import TrustBoundaryMiddleware, register_test_job_routes
+from mcp_server.cli_executor import resolve_executable
 
 DEFAULT_AGENTS = ["claude", "codex"]
 STATIC_DIR = Path(__file__).parent / "static"
@@ -363,7 +364,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
                     rows.append(row)
                 if r["weekly_pct_used"] is not None:
                     weekly_pct = r["weekly_pct_used"]
-                    if r["weekly_resets_at"] and r["weekly_resets_at"] < time.time():
+                    if r["weekly_resets_at"] and r["weekly_resets_at"] < clock().timestamp():
                         weekly_pct = 0.0
                     rows.append({"agent": f'{r["agent"]} (7d)', "window": "7d",
                                  "pct_used": weekly_pct, "resets_at": r["weekly_resets_at"]})
@@ -394,6 +395,32 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
     @app.get("/usage")
     def get_usage():
         return usage_view()
+
+    @app.get("/chatgpt/status")
+    def agent_status():
+        with lock:
+            active = repo.list_tasks(conn, "in_progress")
+            return {"balancer": "online", "agents": [
+                {"agent": name, "cli_on_path": resolve_executable(name) is not None,
+                 "active_tasks": sum(t["agent"] == name for t in active)} for name in agents]}
+
+    @app.get("/issues")
+    def list_issues():
+        with lock:
+            return [dict(row) for row in conn.execute(
+                "SELECT id,title,state,updated_at FROM issues ORDER BY updated_at DESC LIMIT 50")]
+
+    @app.get("/chatgpt/requests/{request_id}")
+    def chatgpt_request_status(request_id: str):
+        with lock:
+            row = conn.execute("SELECT id,agent,project,state,expires_at,reviewed_at,task_id "
+                               "FROM chatgpt_requests WHERE id=?", (request_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Unknown ChatGPT request")
+        data = dict(row)
+        if data["state"] == "pending" and data["expires_at"] <= time.time():
+            data["state"] = "expired"
+        return data
 
     @app.post("/tasks", status_code=201)
     def create_task(body: TaskIn):

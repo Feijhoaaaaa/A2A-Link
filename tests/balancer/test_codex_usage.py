@@ -1,6 +1,7 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 
@@ -62,7 +63,8 @@ def test_dashboard_usage_includes_codex_and_feeds_the_router(_isolated_a2a_home,
 
 
 def test_claude_weekly_usage_round_trips_without_a_five_hour_window(tmp_path):
-    client = TestClient(create_app(str(tmp_path / "weekly.db")))
+    client = TestClient(create_app(str(tmp_path / "weekly.db"),
+                                   clock=lambda: datetime.fromtimestamp(1795932300, timezone.utc)))
     assert client.post("/usage", json={"agent": "claude", "weekly_pct_used": 38.0,
                                        "weekly_resets_at": 1795932310.0}).status_code == 200
 

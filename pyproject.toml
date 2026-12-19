@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "a2a-link"
-version = "2.2.0"
+version = "2.3.0"
 description = "Local-first balancer + MCP delegation server for Claude Code / Codex CLI"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,6 +24,7 @@ test = ["pytest", "pytest-httpx", "pytest-xdist"]
 agentctl = "balancer.cli:main"
 a2a-link = "balancer.cli:main"
 a2a-link-runner = "mcp_server.test_runner:main"
+a2a-chatgpt = "mcp_server.chatgpt:main"
 
 [tool.setuptools.packages.find]
 include = ["balancer*", "mcp_server*"]

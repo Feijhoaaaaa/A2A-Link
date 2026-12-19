@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.3.0 — 2026-12-19
+
+### Added
+
+- ChatGPT integration through OpenAI Secure MCP Tunnel: a dedicated stdio MCP profile (`a2a-chatgpt`, `python -m mcp_server.chatgpt`) that the tunnel client starts locally. No inbound port is opened. See [docs/chatgpt.md](docs/chatgpt.md).
+- Read-only ChatGPT tools for Link and agent status, usage limits, delegations with results and logs, issues, incidents, and background tests with their logs.
+- An interactive MCP Apps panel in ChatGPT that renders live balancer data. The local `/dashboard` is unchanged.
+- Optional delegation from ChatGPT. It is off until enabled in a local `chatgpt.json`, is limited to the Git projects named there, and every request needs a separate one-use approval in a terminal on the A2A-Link host (`a2a-chatgpt pending`, `a2a-chatgpt review <id>`).
+- Balancer routes `GET /chatgpt/status`, `GET /chatgpt/requests/{id}` and `GET /issues`.
+
+### Security
+
+- The ChatGPT profile never exposes `run_command`, the updater, issue-changing tools or the approval itself.
+- Approved work always runs in a separate Git worktree. Requests expire after ten minutes, consent is consumed before launch, and at most ten requests can wait at once.
+- The A2A-Link installation, and any project that contains `chatgpt.json` or the balancer database, cannot be a delegation target.
+
+### Fixed
+
+- The weekly usage window uses the balancer's clock, so its tests no longer fail after the recorded reset date passes.
+
+### Compatibility
+
+- The existing `a2a-link` MCP server, its tools and its stdio transport are unchanged. One SQLite table (`chatgpt_requests`) is added on the next balancer start.
+
+### Verification
+
+- Full suite in a Linux container (Python 3.13): **774 passed, 11 failed, 11 skipped**. The same 11 tests fail there on unmodified 2.2.0; they depend on `ps`, process groups or Windows paths that the container does not provide.
+- The stdio profile, local approval in a real terminal, worktree isolation and the returned result were exercised end to end with a stand-in agent CLI. The panel was exercised in Chromium inside a sandboxed iframe with a minimal MCP Apps host.
+- The finished release has not been run on Windows.
+- A live connection from ChatGPT through a real tunnel has not been verified; it needs an OpenAI account, a tunnel ID and a runtime API key.
+
 ## 2.2.0 — 2026-11-27
 
 ### Added

@@ -2,6 +2,7 @@ import contextlib
 import json
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -146,7 +147,8 @@ def test_claude_final_result_and_usage_are_extracted():
 
 @pytest.fixture
 def balancer(tmp_path, monkeypatch):
-    client = TestClient(create_app(str(tmp_path / "b.db")))
+    client = TestClient(create_app(str(tmp_path / "b.db"),
+                                   clock=lambda: datetime.fromtimestamp(1795345790, timezone.utc)))
     monkeypatch.setattr(d.DelegationManager, "_client", lambda self: contextlib.nullcontext(client))
     monkeypatch.delenv(d.DEPTH_ENV, raising=False)
     return client

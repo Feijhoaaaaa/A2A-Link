@@ -13,6 +13,7 @@ Local-first coordination for Claude Code and Codex CLI. By default the balancer,
   - `open_issue(...)`, `send_issue_message(...)`, and issue review/integration tools: keep Claude and Codex working in separate managed CLI sessions and isolated Git worktrees. Managed issue participants receive a restricted MCP server exposing `start_tests(profile, targets?)` and read-only request status, with issue context injected by Link.
 
 - **Test runner** (`a2a-link-runner`, `mcp_server/test_runner.py`): claims background test jobs from the balancer and runs them from a verified snapshot, on the same machine or on another Windows/Linux machine in your tailnet.
+- **ChatGPT profile** (`a2a-chatgpt`, `mcp_server/chatgpt.py`): a separate, read-only-by-default MCP server for ChatGPT over OpenAI Secure MCP Tunnel, with an interactive panel and locally approved delegation. See [ChatGPT](#chatgpt).
 - **Updater** (`a2a-link update` / `agentctl update`): fetches the official GitHub `main`, fast-forwards a clean clone, and reinstalls it into the current virtual environment. The same operation is available to an agent as the `update_a2a_link` MCP tool.
 
 See [UPGRADING.md](UPGRADING.md) for installation and update instructions, and [CHANGELOG.md](CHANGELOG.md) for release history.
@@ -45,7 +46,7 @@ python3 -m venv .venv
 
 Already using A2A-Link? Follow the in-place update steps in [UPGRADING.md](UPGRADING.md). They keep the existing clone, MCP registration, runner configuration, and data directory.
 
-The install provides two console scripts in the venv: `agentctl` (balancer CLI) and `a2a-link-runner` (test runner). In the examples below, `<repo>` is the absolute path of your clone and `<python>` is the venv interpreter (`<repo>\.venv\Scripts\python.exe` on Windows, `<repo>/.venv/bin/python` on Linux).
+The install provides these console scripts in the venv: `agentctl` and its alias `a2a-link` (balancer CLI), `a2a-link-runner` (test runner) and `a2a-chatgpt` (ChatGPT profile). In the examples below, `<repo>` is the absolute path of your clone and `<python>` is the venv interpreter (`<repo>\.venv\Scripts\python.exe` on Windows, `<repo>/.venv/bin/python` on Linux).
 
 ### Use Link from any project
 
@@ -106,6 +107,19 @@ Then open `http://<device>.<tailnet>.ts.net:8088/dashboard` from a device in the
 ### Optional: local layout preview with Vercel
 
 If you already use the Vercel CLI, `vercel dev --local` can serve `balancer/static/` as a local preview while you work on the page's layout. This is a local preview only: the page needs the balancer API, so data appears only when the page is served by the balancer itself. Do not run `vercel link` or `vercel deploy` for this repository, and do not create a hosted project or public URL for it. The real dashboard is always the one at `127.0.0.1`.
+
+## ChatGPT
+
+ChatGPT can read this installation's status, limits, delegations, issues, incidents and tests, and show them in an interactive panel. The connection uses [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels): its client runs on your machine, starts `python -m mcp_server.chatgpt` over stdio, and connects out over HTTPS. A2A-Link opens no public port.
+
+The profile is read-only by default. If you enable delegation for named projects, ChatGPT can only *request* a task. It starts after you read the full request and approve it once, in a terminal on this host:
+
+```
+a2a-chatgpt pending
+a2a-chatgpt review <request_id>
+```
+
+Everything the read tools return, including task prompts, results and logs, is sent to OpenAI when ChatGPT calls them. Setup for Windows and Linux, the security model and troubleshooting are in [docs/chatgpt.md](docs/chatgpt.md).
 
 ## Background test runners
 

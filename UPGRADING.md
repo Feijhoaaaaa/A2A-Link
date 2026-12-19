@@ -1,4 +1,4 @@
-# Installing and upgrading A2A-Link 2.2.0
+# Installing and upgrading A2A-Link 2.3.0
 
 ## Fresh installation
 
@@ -6,7 +6,7 @@ Follow the [Install](README.md#install) and [Use Link from any project](README.m
 
 ## Update an existing installation
 
-Stop the balancer and test runner, close Claude Code and Codex, and save any work in the repository. Back up the directory configured by `A2A_LINK_HOME` before the first 2.2.0 start. The database, policy, profiles, logs, snapshots, and worktrees stay outside Git and are preserved by the upgrade.
+Stop the balancer and test runner, close Claude Code and Codex, and save any work in the repository. Back up the directory configured by `A2A_LINK_HOME` before the first 2.3.0 start. The database, policy, profiles, logs, snapshots, and worktrees stay outside Git and are preserved by the upgrade.
 
 ### From 2.1.0 or newer
 
@@ -70,6 +70,13 @@ Restart the balancer and runner, then reopen Claude Code and Codex so they load 
 
 The updater runs only when explicitly called. It does not update on startup or restart running processes. Installations on 2.1.0 and later can use `a2a-link update`, `agentctl update`, or the `update_a2a_link` MCP tool for future releases.
 
+## Version 2.3.0 changes
+
+- Optional ChatGPT integration. Nothing changes for existing Claude Code and Codex registrations, and no ChatGPT access exists until you set up a tunnel. Follow [docs/chatgpt.md](docs/chatgpt.md) for Windows and Linux.
+- The update reinstalls the package, which adds the `a2a-chatgpt` command next to `a2a-link`.
+- Restart the balancer after updating. An older running process lacks the new routes and the `chatgpt_requests` table, and the ChatGPT profile reports that.
+- To return to 2.2.0, check out the `754d55b` release commit and reinstall. The extra table is ignored by older versions.
+
 ## Version 2.2.0 changes
 
 - Optional Tailscale Serve access for the dashboard, validated against Tailscale identity and tailnet forwarding headers. Never expose it with Tailscale Funnel.
@@ -77,9 +84,9 @@ The updater runs only when explicitly called. It does not update on startup or r
 - Copyable participant session IDs and commands to resume the same Claude Code or Codex CLI conversation from its saved worktree.
 - The previous 2.1.0 features remain included, including issue collaboration, background test jobs, Windows/Linux runner support, and the on-demand updater.
 
-## Verification and limits
+## Verification and limits (2.2.0)
 
 - Windows full suite: **747 passed, 5 skipped, 14 warnings**.
 - Tailnet dashboard and `/usage` endpoint returned HTTP 200 on the configured local Tailscale Serve port.
 - A Claude weekly value appears after the next delegated Claude event reports that window; the dashboard never invents missing usage data.
-- Linux runner execution has not been verified on a real Linux host in this release.
+- Linux runner execution has not been verified on a real Linux host in 2.2.0.

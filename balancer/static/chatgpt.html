@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A2A-Link dashboard</title>
+<style>
+:root{color-scheme:light dark;--fg:light-dark(#1b1f24,#e8eaed);--dim:light-dark(#59626e,#a3abb6);
+--line:light-dark(#d9dde3,#3a4048);--fill:light-dark(#f3f5f7,#262a30);--accent:light-dark(#1f63c4,#7fb0f5);
+--ok:light-dark(#1b7740,#6fcf97);--warn:light-dark(#8a5a00,#f0bf5f);--bad:light-dark(#b3261e,#f59a92)}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;color:var(--fg);background:transparent}
+header{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+h1{font-size:1.15rem;margin:0}#status{color:var(--dim);margin:0;flex:1}
+button{font:inherit;color:inherit;background:var(--fill);border:1px solid var(--line);border-radius:6px;
+padding:5px 11px;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#top{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px 24px;margin:16px 0}
+.row{display:flex;justify-content:space-between;gap:12px}.dim{color:var(--dim)}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:4px 0}
+.bar i{display:block;height:100%;background:var(--accent)}.bar.high i{background:var(--bad)}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+nav [aria-selected=true]{border-color:var(--accent);color:var(--accent)}
+ul{padding:0;margin:0;list-style:none}li{border-bottom:1px solid var(--line);padding:9px 0}
+li .row>:first-child{overflow-wrap:anywhere;min-width:0}
+.open{all:unset;cursor:pointer;overflow-wrap:anywhere}.open:hover{text-decoration:underline}
+.open:focus-visible{outline:2px solid var(--accent)}
+.s{white-space:nowrap;font-weight:600}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+pre{margin:8px 0 0;padding:10px;background:var(--fill);border-radius:6px;max-height:280px;overflow:auto;
+white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px}
+</style></head><body>
+<header><h1>A2A-Link</h1><p id="status" role="status">Connecting…</p>
+<button id="refresh" disabled>Refresh</button></header>
+<section id="top" aria-label="Agents and usage limits"></section>
+<nav id="tabs" role="tablist"></nav><ul id="rows"></ul>
+<script>
+const $ = id => document.getElementById(id);
+const KEYS = ["agents", "windows", "tasks", "issues", "incidents", "tests"];
+const TABS = {tasks: "Delegations", issues: "Issues", incidents: "Incidents", tests: "Tests"};
+const OK = ["done", "succeeded", "closed", "integrated"];
+const BAD = ["failed", "lost", "blocked", "needs_human", "diverged", "cancelled"];
+const pendingCalls = new Map();
+let data, tab = "tasks", nextId = 1;
+
+function send(message) { parent.postMessage({jsonrpc: "2.0", ...message}, "*"); }
+function request(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => {
+      pendingCalls.delete(id); reject(Error("The host did not answer in time."));
+    }, 20000);
+    pendingCalls.set(id, {resolve, reject, timer});
+    send({id, method, params});
+  });
+}
+function unpack(result) {
+  if (!result) throw Error("Empty response");
+  if (result.isError) throw Error(result.content?.[0]?.text || "Balancer request failed");
+  return result.structuredContent || JSON.parse(result.content[0].text);
+}
+const callTool = async (name, args = {}) => unpack(await request("tools/call", {name, arguments: args}));
+
+// Everything from the balancer goes through textContent, never through markup.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+function pair(left, right) {
+  const row = el("div", "row"); row.append(left, right); return row;
+}
+function state(value) {
+  const kind = OK.includes(value) ? "ok" : BAD.includes(value) ? "bad" : "warn";
+  return el("span", "s " + kind, value);
+}
+const when = value => value ? new Date(value).toLocaleString() : "";
+
+function renderTop() {
+  $("top").replaceChildren(...data.agents.map(a => {
+    const box = el("div");
+    box.append(pair(el("strong", "", a.agent), a.cli_on_path
+      ? el("span", "dim", a.active_tasks + " active") : el("span", "s bad", "CLI not found")));
+    return box;
+  }), ...data.windows.map(w => {
+    const box = el("div"), pct = Math.max(0, Math.min(100, Number(w.pct_used) || 0));
+    box.append(pair(el("span", "", w.agent.replace(" (7d)", "") + ", " + w.window),
+      el("strong", "", Math.round(pct) + "%")));
+    const bar = el("div", pct >= 90 ? "bar high" : "bar"), fill = el("i");
+    fill.style.width = pct + "%"; bar.append(fill); box.append(bar);
+    if (w.resets_at) box.append(el("div", "dim", "resets " + when(w.resets_at * 1000)));
+    return box;
+  }));
+}
+async function toggleTask(item, task) {
+  if (item.detail) { item.detail.remove(); item.detail = null; return; }
+  const box = item.detail = el("pre", "", "Loading…");
+  item.append(box);
+  const [result, log] = await Promise.allSettled([
+    callTool("get_delegation_result", {task_id: task.id}),
+    callTool("get_delegation_log", {task_id: task.id, lines: 60})]);
+  const part = (r, pick) => r.status === "fulfilled" ? pick(r.value) : r.reason.message;
+  box.textContent = part(result, v => v.result || v.error || "No result yet.")
+    + "\n\nLog\n" + part(log, v => v.log);
+}
+const ROWS = {
+  tasks(t) {
+    const item = el("li"), open = el("button", "open", t.description || t.id);
+    open.onclick = () => toggleTask(item, t);
+    item.append(pair(open, state(t.status)),
+      el("div", "dim", [t.agent || t.model_hint, t.id, when(t.updated_at)].filter(Boolean).join(" · ")));
+    return item;
+  },
+  issues(i) {
+    const item = el("li");
+    item.append(pair(el("span", "", i.title || i.id), state(i.state)),
+      el("div", "dim", [i.id, when(i.updated_at)].join(" · ")));
+    return item;
+  },
+  incidents(i) {
+    const item = el("li");
+    item.append(pair(el("span", "", i.detail), el("span", "s warn", i.kind)),
+      el("div", "dim", [i.agent, when(i.created_at)].join(" · ")));
+    return item;
+  },
+  tests(t) {
+    const item = el("li"); item.append(pair(el("span", "", t.request_id), state(t.state))); return item;
+  }
+};
+function renderRows() {
+  $("tabs").replaceChildren(...Object.entries(TABS).map(([key, label]) => {
+    const button = el("button", "", label + " " + data[key].length);
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(key === tab));
+    button.onclick = () => { tab = key; renderRows(); };
+    return button;
+  }));
+  const items = data[tab].map(ROWS[tab]);
+  $("rows").replaceChildren(...(items.length ? items : [el("li", "dim", "Nothing recorded yet.")]));
+}
+function accept(snapshot) {
+  if (!KEYS.every(key => Array.isArray(snapshot[key]))) throw Error("Incomplete dashboard response");
+  data = snapshot;
+  $("status").textContent = "Balancer online, updated " + new Date().toLocaleTimeString();
+  renderTop(); renderRows();
+}
+$("refresh").onclick = async () => {
+  $("refresh").disabled = true; $("status").textContent = "Refreshing…";
+  try { accept(await callTool("dashboard")); }
+  catch (error) { $("status").textContent = error.message; }
+  $("refresh").disabled = false;
+};
+function theme(context) {
+  if (["light", "dark"].includes(context?.theme)) document.documentElement.style.colorScheme = context.theme;
+}
+window.addEventListener("message", event => {
+  const m = event.data;
+  if (event.source !== parent || !m || m.jsonrpc !== "2.0") return;
+  if (!m.method) {
+    const call = pendingCalls.get(m.id);
+    if (!call) return;
+    pendingCalls.delete(m.id); clearTimeout(call.timer);
+    if (m.error) call.reject(Error(m.error.message || "Request failed")); else call.resolve(m.result);
+  } else if (m.method === "ping" || m.method === "ui/resource-teardown") {
+    send({id: m.id, result: {}});
+  } else if (m.method === "ui/notifications/host-context-changed") {
+    theme(m.params);
+  } else if (m.method === "ui/notifications/tool-result") {
+    try { accept(unpack(m.params)); } catch (error) { $("status").textContent = error.message; }
+  } else if (m.id != null) {
+    send({id: m.id, error: {code: -32601, message: "Method not found"}});
+  }
+});
+request("ui/initialize", {appInfo: {name: "A2A-Link", version: "2.3.0"}, appCapabilities: {},
+  protocolVersion: "2026-01-26"}).then(result => {
+  theme(result?.hostContext);
+  send({method: "ui/notifications/initialized", params: {}});
+  $("refresh").disabled = false;
+  if (!data) $("status").textContent = "Waiting for data…";
+  new ResizeObserver(() => send({method: "ui/notifications/size-changed", params: {
+    width: document.documentElement.clientWidth,
+    height: Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);
+}).catch(error => { $("status").textContent = error.message; });
+</script></body></html>
