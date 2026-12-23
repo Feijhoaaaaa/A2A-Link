@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Timer
 
 
+CHANGES_SHOWN = 300  # uncommitted files listed by name; all are counted
 FETCH_MARKER = "a2a-last-refresh"  # touched by git_refresh in the shared Git directory
 
 
@@ -127,12 +128,24 @@ def _worktrees(path):
     return found
 
 
-def _dirty(path):
-    try:
-        raw = _git(path, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal")
-    except ValueError:  # bare repository, or too slow to tell
-        return None
-    return raw.count("\0")
+def _uncommitted(path):
+    """Return the number of uncommitted files and the first ones by name."""
+    for untracked in ("all", "normal"):  # a huge new folder then counts as one entry
+        try:
+            raw = _git(path, "status", "--porcelain", "-z", "--no-renames",
+                       f"--untracked-files={untracked}")
+            break
+        except ValueError:
+            continue
+    else:  # bare repository, or too slow to tell
+        return None, []
+    entries = [entry for entry in raw.split("\0") if entry]
+
+    def status(code):
+        if "U" in code or code in ("AA", "DD"):
+            return "conflict"
+        return "new" if code == "??" or "A" in code else "deleted" if "D" in code else "modified"
+    return len(entries), [{"path": e[3:], "status": status(e[:2])} for e in entries[:CHANGES_SHOWN]]
 
 
 def _fetched(path):
@@ -184,6 +197,7 @@ def git_history(cwd: str) -> dict:
         default = _default_branch(path, {t["name"] for t in tips})
         _compare(path, tips, default)
         folders = _worktrees(path)
+        dirty, changes = _uncommitted(path)
         for tip in tips:
             if not tip["remote"]:
                 tip["worktree"] = folders.get(tip["name"])
@@ -193,7 +207,8 @@ def git_history(cwd: str) -> dict:
                    "--format=%x00%H%x00%P%x00%an%x00%aI%x00%s%x00%b", "--")
         return {"head": head, "branches": branches, "commits": _commits(raw, labels, remote),
                 "tips": tips, "current": _optional(path, "symbolic-ref", "-q", "--short", "HEAD"),
-                "default": default, "dirty": _dirty(path), "fetched": _fetched(path)}
+                "default": default, "dirty": dirty, "changes": changes,
+                "fetched": _fetched(path)}
     except (OSError, ValueError, RuntimeError, StopIteration, IndexError):
         if isinstance(path, Path) and path.is_dir() and _foreign_owner(path):
             return {**empty, "error": "Git refuses this folder because another account owns it. "

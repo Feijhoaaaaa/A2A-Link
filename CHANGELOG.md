@@ -5,6 +5,7 @@
 ### Added
 
 - Git Graph draws local and GitHub branches as one tree, with the commits missing on each side, uncommitted files and branches open in other worktrees. **Refresh from GitHub** updates the GitHub side on demand.
+- Expanding the uncommitted files in Git Graph lists each of them, and a new folder no longer counts as one file.
 - `a2a-link add-project` adds any repository to the dashboard without a restart.
 
 ## 2.4.0 — 2026-12-23
