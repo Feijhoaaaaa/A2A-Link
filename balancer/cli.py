@@ -116,6 +116,18 @@ def approve_test(proposal):
         click.echo("Odrzucono.")
 
 
+@main.command("wait-tests")
+@click.argument("request_id")
+def wait_tests(request_id):
+    """Czekaj na koniec testów i pokaż wynik (kod 0: przeszły, 1: nie, 2: brak wyniku)."""
+    import json
+    from mcp_server.issue_service import IssueService
+    from mcp_server.project_tests import wait_for_result
+    out = wait_for_result(IssueService(_base_url()), request_id)
+    click.echo(json.dumps(out, ensure_ascii=False, indent=2))
+    sys.exit({"succeeded": 0, "error": 2}.get(out["status"], 1))
+
+
 @main.command("stop")
 def stop():
     """Zakończ proces A2A Link, także gdy się zawiesił."""

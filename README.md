@@ -134,10 +134,21 @@ Agents connected to the `a2a-link` MCP server can run a project's long tests in 
 - `list_tests(cwd)` shows the commands approved for the project.
 - `start_tests(cwd, name)` copies the current code and queues the test. The agent can keep editing. A new or changed command, folder or time limit is passed as `command`, `directory` or `timeout_s` and needs the user's approval once. Tests that wait for you are listed on the **Test jobs** page, where you can approve or reject them; `a2a-link approve-test <id>` does the same in an interactive terminal. Declining removes the proposal.
 - `get_test_result(request_id)` returns counts and failures with their place in the code. Passing tests are left out. `log_lines` adds the end of the full log, which also stays in the dashboard.
+- `a2a-link wait-tests <request_id>` blocks until the tests end and prints the same short result. `start_tests` returns this command as `wait`. An agent that runs it in the background is told when the tests end and does not have to poll. The exit code is 0 when the tests passed, 1 when they did not and 2 when no result can be expected.
 
 Approved commands are stored in `$A2A_LINK_HOME/project-tests.json` and shared by all worktrees of the repository. Tests run on this computer with your own permissions, one job at a time. The local runner starts with the first job and exits after two idle minutes; its log is `$A2A_LINK_HOME/runner-local/runner.log`.
 
 The copy holds no virtual environment or `node_modules`, so name the project's own interpreter, for example `[".venv/Scripts/python.exe", "-m", "pytest", "-q"]`. Relative program paths are looked up in the project.
+
+### Make it the default in Claude Code
+
+Instructions alone can be overlooked. This `PreToolUse` hook refuses a whole `pytest` suite in the shell and tells Claude to use `start_tests`. Add it to `~/.claude/settings.json` with the path of your own installation:
+
+```json
+{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": "C:/path/to/.venv/Scripts/python.exe -P -m mcp_server.test_gate", "timeout": 15}]}
+```
+
+It acts only in projects with an approved test. Up to three test files, node IDs and `-k` still run directly, and so do agents that A2A Link itself started. `A2A_LINK_DIRECT_TESTS=1` in the command skips it for one run. If the hook fails, the command runs as usual. It recognises only `pytest`.
 
 The next section is optional. You need it only for Linux targets, other machines or custom runner profiles.
 

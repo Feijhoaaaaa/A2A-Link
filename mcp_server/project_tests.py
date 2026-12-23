@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
 from balancer.test_summary import summarize
 from mcp_server.test_snapshot import create_snapshot
 
@@ -21,6 +23,8 @@ PLATFORM = "windows" if os.name == "nt" else "linux"
 LOCAL_TARGET = {"labels": [PLATFORM, "local"]}
 DEFAULT_TIMEOUT_S = 3600
 LOCK_WAIT_S = 10
+RETRY_S = 5
+MAX_PROBLEMS = 6  # in a row, before waiting is pointless
 FINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "lost", "partial"})
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 
@@ -297,6 +301,28 @@ def fetch_result(service, request_id: str, wait_s: float = 0, log_lines: int = 0
         out["log"] = {job["job_id"]: log_tail(service, request_id, job, min(int(log_lines), 400))
                       for job in view["jobs"]}
     return out
+
+
+def wait_for_result(service, request_id: str) -> dict:
+    """Block until the tests end. Short outages pass; a missing runner or balancer does not."""
+    from mcp_server.issue_service import IssueAPIError
+    problems = 0
+    while True:
+        try:
+            out = fetch_result(service, request_id, 55)
+            if out["status"] in FINAL_STATES:
+                return out
+            problems = problems + 1 if "hint" in out else 0
+        except IssueAPIError as exc:
+            if exc.status_code < 500:
+                return {"status": "error", "request_id": request_id, "error": str(exc)}
+            problems, out = problems + 1, {"error": str(exc)}
+        except httpx.HTTPError as exc:
+            problems, out = problems + 1, {"error": f"{type(exc).__name__}: {exc}"}
+        if problems >= MAX_PROBLEMS:
+            return {"request_id": request_id, **out, "status": "error"}
+        if problems:
+            time.sleep(RETRY_S)
 
 
 def log_tail(service, request_id: str, job: dict, lines: int) -> str:

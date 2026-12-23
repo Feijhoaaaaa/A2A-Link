@@ -187,6 +187,13 @@ def _terminal_command() -> str:
     return f'& "{script}"' if os.name == "nt" else shlex.quote(str(script))
 
 
+def _wait_command(request_id: str) -> str:
+    """Blocks until the tests end; valid in both Bash and PowerShell unless the path has spaces."""
+    program = _terminal_command()
+    plain = program.removeprefix('& ').strip('"').replace("\\", "/")
+    return f"{program if ' ' in plain else plain} wait-tests {request_id}"
+
+
 def _proposed(cwd: str, name: str, command: list[str] | None, directory: str, timeout_s: int):
     project = find_project(cwd)
     approved = TestStore().tests(project).get(check_name(name))
@@ -239,6 +246,7 @@ def start_tests(cwd: str, name: str,
     Kopia nie zawiera .venv ani node_modules, więc podaj interpreter ze środowiska projektu.
     directory: podfolder projektu, w którym działa polecenie.
     Zwraca request_id. Wynik odbierz przez get_test_result.
+    Możesz też uruchomić w tle polecenie z `wait`: zakończy się razem z testami i poda ten sam wynik.
     """
     try:
         project, approved, wanted = _proposed(cwd, name, command, directory, timeout_s)
@@ -262,7 +270,8 @@ def start_tests(cwd: str, name: str,
             store.approve(proposal)
         with httpx.Client(base_url=BALANCER_URL, timeout=20) as client:
             ensure_balancer(client, BALANCER_URL)
-        return submit(ISSUES, project, name, wanted)
+        sent = submit(ISSUES, project, name, wanted)
+        return {**sent, "wait": _wait_command(sent["request_id"])}
     except Exception as exc:  # surface the cause to the agent instead of an opaque tool error
         log.exception("start_tests failed")
         return _issue_error(exc)

@@ -18,7 +18,7 @@ import mcp_server.server as server_module
 from balancer.app import create_app
 from balancer.cli import main as cli
 from mcp_server import local_runner, project_tests
-from mcp_server.issue_service import IssueService
+from mcp_server.issue_service import IssueAPIError, IssueService
 from mcp_server.server import build_server
 from mcp_server.test_runner import ProfileError, RunnerSettings
 from tests.mcp_server.test_server_mcp import MODES, _call, _payload
@@ -336,6 +336,47 @@ def test_an_approval_form_stays_valid_for_a_day(monkeypatch):
                         lambda **kw: seen.append(kw["ttl"]) or original(**kw))
     build_server()
     assert seen == [24 * 3600]
+
+
+def finished(state):
+    return {"status": state, "request_id": "r"}
+
+
+def wait_for(monkeypatch, *answers):
+    """Run `a2a-link wait-tests` against scripted results; an exception is raised instead."""
+    left = list(answers)
+
+    def fetch(_service, _request_id, _wait_s):
+        value = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(value, Exception):
+            raise value
+        return value
+    monkeypatch.setattr(project_tests, "fetch_result", fetch)
+    monkeypatch.setattr(project_tests, "RETRY_S", 0)
+    return CliRunner().invoke(cli, ["wait-tests", "r"])
+
+
+def test_wait_ends_with_the_result_of_the_tests(monkeypatch):
+    result = wait_for(monkeypatch, finished("queued"), httpx.ConnectError("restarting"), finished("running"),
+                      finished("succeeded"))
+    assert result.exit_code == 0 and json.loads(result.stdout)["status"] == "succeeded"
+    assert wait_for(monkeypatch, finished("failed")).exit_code == 1
+    assert wait_for(monkeypatch, finished("lost")).exit_code == 1
+
+
+def test_wait_gives_up_when_nothing_runs_the_tests(monkeypatch):
+    stuck = wait_for(monkeypatch, {**finished("queued"), "hint": "The local runner is not running. boom"})
+    assert stuck.exit_code == 2 and "boom" in stuck.stdout
+    offline = wait_for(monkeypatch, httpx.ConnectError("refused"))
+    assert offline.exit_code == 2 and "refused" in offline.stdout
+    unknown = wait_for(monkeypatch, IssueAPIError(404, {"detail": "no such request"}))
+    assert unknown.exit_code == 2 and "no such request" in unknown.stdout
+
+
+def test_started_tests_name_the_command_that_waits(repo, no_submit):
+    _, res = _call(build_server(), "start_tests", {"cwd": str(repo), "name": "unit", "command": COMMAND},
+                   answer(True, []))
+    assert _payload(res)["wait"].endswith(" wait-tests r")
 
 
 def test_the_request_list_names_the_test_and_its_failures(repo, tmp_path):
