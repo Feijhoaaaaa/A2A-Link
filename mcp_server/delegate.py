@@ -23,6 +23,7 @@ import httpx
 from balancer.tasklog import TaskLog, fmt_elapsed, read_tail
 from mcp_server.balancer_startup import ensure_balancer
 from mcp_server.cli_executor import run_cli_task
+from mcp_server.codex_sandbox import BlockedCommands, proxy_ports_env
 from mcp_server.delegation_usage import observe, confirm_codex
 from mcp_server.process import ProcessCancelled
 from mcp_server.progress import (claude_result, claude_usage, claude_weekly_usage, codex_last_message,
@@ -185,6 +186,7 @@ class Job:
     result: str | None = None
     error: str | None = None
     workspace: Workspace | None = None
+    blocked: BlockedCommands = field(default_factory=BlockedCommands)
     started: float = field(default_factory=time.monotonic)
     finished: float | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -294,6 +296,9 @@ class DelegationManager:
         with self._lock:
             self.jobs[task_id] = job
         env = {**os.environ, DEPTH_ENV: str(current_depth() + 1)}
+        if agent == "codex" and (ports := proxy_ports_env(env)):
+            env.update(ports)
+            log.write(f"note: passing the stored sandbox proxy ports to Codex ({', '.join(ports.values())})")
         fd, last_msg = tempfile.mkstemp(prefix=f"a2a_{task_id}_", suffix=".txt")
         os.close(fd)
         if instructions:
@@ -323,6 +328,8 @@ class DelegationManager:
             if event is None:
                 log.write(repair_mojibake(line))
                 return
+            if job.agent == "codex":
+                job.blocked.observe(event)
             if job.metadata:
                 try:
                     observe(job.metadata, event, job.rates)
@@ -373,7 +380,11 @@ class DelegationManager:
                     out = Path(last_msg).read_text(encoding="utf-8", errors="replace").strip() or out
                 except OSError:
                     pass
-            if code == 0:
+            blocked = job.blocked.error()
+            if code == 0 and blocked:  # Codex exits with 0 even then
+                job.status = "failed"
+                job.error = f"{blocked}\n\nAnswer from Codex:\n{(out or '').strip()[-2000:]}"
+            elif code == 0:
                 job.status, job.result = "done", out
             else:
                 job.status = "failed"

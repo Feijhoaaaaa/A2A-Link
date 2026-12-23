@@ -363,6 +363,8 @@ Select a delegation in the local dashboard for session IDs, progress, workspace,
 | `A2A_LINK_CLAUDE_TOOLS` | `Bash,PowerShell,Read,Edit,Write,Glob,Grep` | built-in tools available to delegated Claude in lean mode |
 | `A2A_LINK_CODEX_SANDBOX` | `workspace-write` | Codex may write only inside `cwd` |
 
+**Codex cannot start commands on Windows.** The Codex desktop app and `codex exec` share one record of the sandbox firewall settings. When they differ, every command fails with `orchestrator_helper_exit_nonzero` ([openai/codex#62397](https://github.com/openai/codex/issues/62397)). A2A Link avoids this by passing the ports the app stored (only 3128 and 8081) to the Codex process it starts. The sandbox stays on and the firewall is not changed, so commands in the sandbox can reach those two ports on this computer, as in the app. It does nothing when the app also allowed local binding, or when you set `CODEX_WINDOWS_SANDBOX_PROXY_PORTS` yourself. If Codex still cannot start any command and changes no file, the task ends as `failed` with the reason.
+
 **Live progress.** While a delegated agent works, its progress is written to `~\.a2a_link\tasks\<task_id>.log` (base directory: `A2A_LINK_HOME`). Every line carries the time since the task started:
 
 ```

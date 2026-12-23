@@ -18,6 +18,7 @@ from mcp_server.issue_adapters import (ClaudeAdapter, CodexAdapter, SessionHandl
 from mcp_server.issue_handoff import compose_generation_handoff
 from mcp_server.issue_service import IssueAPIError, IssueService
 from mcp_server.cli_executor import build_argv
+from mcp_server.codex_sandbox import BlockedCommands, proxy_ports_env
 from mcp_server.supervisor import (SupervisorRuntime, process_scope_empty,
                                    wait_for_process_scope)
 from mcp_server.worktree import worktree_base
@@ -134,6 +135,7 @@ class IssueRunner:
             try:
                 proc, identity, job, keeper = self.runtime.spawn(
                     attempt["attempt_id"], msg_id, resolved_argv, cwd,
+                    env={**os.environ, **proxy_ports_env(os.environ)} if participant == "codex" else None,
                     metadata={"issue_id": issue_id, "participant": participant,
                               "kind": kind, "generation": generation,
                               "requested_profile": profile["requested_profile"]},
@@ -722,6 +724,12 @@ class IssueRunner:
                 error = resume_error
             if kind == "start" and not handle_saved:
                 error = error or "session_not_captured"
+            if participant == "codex" and not failed:
+                blocked = BlockedCommands()
+                for event in events:
+                    blocked.observe(event)
+                if blocked_error := blocked.error():
+                    failed, error = True, blocked_error
             if timed_out:
                 error = error or "supervised process scope exceeded the turn timeout"
             if failed and not error:

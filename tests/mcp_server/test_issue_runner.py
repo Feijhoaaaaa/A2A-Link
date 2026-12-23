@@ -335,3 +335,27 @@ def test_resume_accepts_same_provider_session_id(tmp_path, monkeypatch, particip
     assert result["status"] == "done"
     assert service.saved_handle is None
     assert service.reported_result["status"] == "done"
+
+
+def test_turn_fails_when_codex_could_not_start_any_command(tmp_path, monkeypatch):
+    class BlockedAdapter(FakeCodexAdapter):
+        def start_argv(self, prompt, profile, participant_context=None):
+            events = [{"type": "thread.started", "thread_id": "thread-1"},
+                      {"type": "item.completed", "item": {
+                          "type": "command_execution", "exit_code": -1,
+                          "aggregated_output": "Failed to create unified exec process: helper exited"}}]
+            return [sys.executable, "-c", f"print({chr(10).join(map(json.dumps, events))!r})"]
+
+    worktree_root = tmp_path / "worktrees"
+    cwd = worktree_root / "i1-codex"
+    cwd.mkdir(parents=True)
+    service = FakeIssueService(cwd)
+    runner = IssueRunner(service, SupervisorRuntime(tmp_path / "supervisor"))
+    runner.adapters["codex"] = BlockedAdapter()
+    monkeypatch.setenv("A2A_LINK_WORKTREE_DIR", str(worktree_root))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+
+    result = runner.send("i1", "codex", "start work", "simple", wait_s=10)
+
+    assert result["status"] == "failed" and "could not start any command" in result["error"]
+    assert service.reported_result["status"] == "failed"
