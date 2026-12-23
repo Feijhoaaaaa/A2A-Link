@@ -442,9 +442,13 @@ Open `http://127.0.0.1:8000/`. The dashboard, Swagger and ReDoc paths enter the 
 
 Settings can also live in `$A2A_LINK_HOME/balancer.json`, for example `{"projects": {"App": "C:/Code/App"}, "read_codex_usage": true, "database": "C:/data/a2a_link.db"}`. That file also applies when an MCP client starts the balancer by itself; environment variables take precedence.
 
-Set `A2A_LINK_PROJECTS` to a JSON object mapping names to trusted absolute repository directories, for example `{"App":"C:/Code/App"}`. Only configure repositories you want every authorized dashboard viewer to see. Without configuration only this checkout is available. Repositories are read on demand. Git Graph shows up to 300 commits, local branches and cached remote references. GitHub uses the local authenticated gh CLI and a GitHub.com origin. No push or fetch runs from the graph.
+Set `A2A_LINK_PROJECTS` to a JSON object mapping names to trusted absolute repository directories, for example `{"App":"C:/Code/App"}`. Only configure repositories you want every authorized dashboard viewer to see. Without configuration only this checkout is available. Repositories are read on demand. Git Graph shows up to 300 commits, local branches and cached remote references. GitHub uses the local authenticated gh CLI and a GitHub.com origin. Opening the graph never contacts the network.
 
-Git Graph lists commits newest first and shows only active branches by default: the default branch, plus branches that are not merged and had a commit within 14 days of the newest one. Older branches stay available through **Show inactive** and the branch menu; nothing is deleted from Git.
+Local and GitHub branches share one tree. An icon tells where a branch lives, and `↑2 ↓4` means two commits missing on GitHub and four missing here. A branch without a GitHub copy is compared with the default branch. Uncommitted files appear at the top, linked to the checked-out commit. Expand a commit to see which folder has its branch open. **Refresh from GitHub** fetches the branches of a GitHub.com `origin` with your existing Git sign-in and forgets branches deleted there. It never changes your files or local branches.
+
+Add any repository with `a2a-link add-project C:/Code/App`, optionally with `--name`, then reload the page. This writes to `balancer.json` and has no effect while `A2A_LINK_PROJECTS` is set.
+
+Git Graph lists commits newest first and shows only active branches by default: the default and checked-out branches, plus branches that are not merged and had a commit within 14 days of the newest one. Older branches stay available through **Show inactive** and the branch menu; nothing is deleted from Git.
 
 Analytics use A2A task metadata, including counts from structured agent events. Agent content is not copied into analytics. Older tasks without a recorded project are matched by the working directory in their A2A task log when available. Missing attribution is shown as Unassigned. Usage windows, incidents and test jobs are system-wide. Restart MCP clients after upgrading the Python modules so they load new event counters and delivery compatibility checks.
 

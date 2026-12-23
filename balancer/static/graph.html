@@ -24,6 +24,18 @@ summary svg{display:block;height:40px;width:var(--graph)}
 .title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .merge .title{color:#aaa}
 .chip{flex:none;max-width:16rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px var(--mono);padding:3px 7px;border-radius:4px;border:1px solid currentColor}
+#legend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:9px 14px;border-bottom:1px solid var(--border);color:#aaa;font-size:12px}
+#legend span{display:inline-flex;align-items:center;gap:6px}
+#note{flex-basis:100%;color:#ffb547;font-size:13px}
+#current{flex-basis:100%;overflow-wrap:anywhere}
+#note:empty{display:none}
+.icon,summary .icon{display:inline-block;width:12px;height:12px;flex:none;fill:currentColor;vertical-align:-1px;margin-right:5px}
+#legend .icon{margin:0}
+.dot{width:10px;height:10px;border-radius:50%;border:2px solid #aaa;background:#aaa}
+.dot.local{background:none}
+.diff{flex:none;color:#ddd;font:12px var(--mono);white-space:nowrap}
+.wip .title{color:#ffb547}
+button:disabled{opacity:.6;cursor:default}
 .chip.more{color:#aaa;border-color:#3a3a3a}
 .chip.head{background:var(--lime);color:#000;border-color:var(--lime);font-weight:bold}
 .who,.when{color:#aaa;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -56,7 +68,7 @@ summary svg{height:58px}
 .chips{max-width:100%;overflow:hidden}
 .chip{padding:1px 5px;font-size:11px}
 }
-.chips{display:flex;gap:5px;flex:none;min-width:0}
+.chips{align-items:center;display:flex;gap:5px;flex:none;min-width:0}
 .chips:empty{display:none}
 </style>
 <div id="status" class="panel" role="status">Loading Git history…</div>
@@ -65,8 +77,12 @@ summary svg{height:58px}
     <select id="branch" aria-label="Branches to show"></select>
     <span class="muted" id="count"></span>
     <button id="toggle" class="link"></button>
-    <span class="muted push" id="current"></span>
+    <span class="muted push" id="fetched"></span>
+    <button id="refresh">Refresh from GitHub</button>
+    <span class="muted" id="current"></span>
+    <span id="note" role="status"></span>
   </div>
+  <div id="legend"></div>
   <div id="history"></div>
   <button id="more"></button>
 </div>
@@ -84,7 +100,14 @@ summary svg{height:58px}
   const color = id => id ? palette[1 + (id - 1) % (palette.length - 1)] : palette[0];
   const ACTIVE = 'mode:active', ALL = 'mode:all', PAGE = 50, STEP = 16, DAYS = 14;
   const x = lane => 16 + lane * STEP;
-  let data, byId, branches, rows, limit;
+  const WIP = 'uncommitted';
+  const icon = (d,label) => `<svg class="icon" viewBox="0 0 16 16" role="img" aria-label="${label}"><path d="${d}"/></svg>`;
+  const HUB = icon('M8 0a8 8 0 0 0-2.5 15.6c.4.1.5-.2.5-.4v-1.4c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.7 3.9.3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 0z','GitHub');
+  const PC = icon('M1 2h14v9H1zM2.5 3.5v6h11v-6zM6 12h4v1.5h2V15H4v-1.5h2z','This computer').replace('<path','<path fill-rule="evenodd"');
+  $('legend').innerHTML = `<span>${HUB} branch on GitHub</span><span>${PC} branch on this computer</span>
+    <span><i class="dot"></i> commit on GitHub</span><span><i class="dot local"></i> commit only on this computer</span>
+    <span><b class="diff">↑2 ↓4</b> 2 commits not on GitHub, 4 missing here</span>`;
+  let data, byId, branches, rows, limit, refresh;
 
   const plain = t => t.remote ? t.name.replace(/^[^/]+\//,'') : t.name;
   function ancestors(shas) {
@@ -99,7 +122,7 @@ summary svg{height:58px}
   }
 
   // One entry per branch name; a local branch and its remote copy belong together.
-  // Active: committed to within two weeks of the newest commit and not merged yet.
+  // Active: checked out, or committed to within two weeks of the newest commit and not merged yet.
   function classify() {
     const main = data.tips.find(t => t.name === data.default);
     const merged = ancestors(main ? [main.sha] : []);
@@ -113,7 +136,7 @@ summary svg{height:58px}
     for (const g of groups.values()) {
       g.date = Math.max(...g.tips.map(t => Date.parse(t.date) || 0));
       const recent = newest - g.date <= DAYS * 864e5;
-      g.active = g.isDefault || recent && g.tips.some(t => byId.has(t.sha) && (!merged.has(t.sha) || g.name === data.current));
+      g.active = g.isDefault || g.name === data.current || recent && g.tips.some(t => byId.has(t.sha) && !merged.has(t.sha));
     }
     branches = [...groups.values()].sort((a,b) => b.isDefault - a.isDefault || b.date - a.date);
     if (!branches.some(g => g.active)) branches.forEach(g => g.active = true);
@@ -181,14 +204,21 @@ summary svg{height:58px}
       ${dot(c,merge ? 9 : 12)}${row.commit.pushed ? '' : dot('#0d0d0d',merge ? 5 : 8)}</svg>`;
   }
 
+  const difference = d => `${d.ahead} ahead, ${d.behind} behind ${d.base}`;
+
   function chips(row) {
     const sha = row.commit.sha, mode = $('branch').value, out = [], hidden = [];
     if (sha === data.head) out.push(`<span class="chip head" title="Checked out${data.current ? ': ' + esc(data.current) : ''}">HEAD</span>`);
     for (const g of branches) {
       const here = g.tips.filter(t => t.sha === sha);
       if (!here.length) continue;
-      const label = here.length === g.tips.length || here.some(t => !t.remote) && here.length > 1 ? g.name : here[0].name;
-      if (g.active || mode === 'branch:' + g.name) out.push(`<span class="chip" style="color:${color(row.id)}" title="${esc(here.map(t => t.name).join(', '))}">${esc(label)}</span>`);
+      // Another remote, such as a fork's upstream, keeps its full name.
+      const other = here.every(t => t.remote && !t.name.startsWith('origin/'));
+      const local = here.find(t => !t.remote), diff = local?.compare;
+      const label = other ? here[0].name : g.name;
+      const where = (here.some(t => t.name.startsWith('origin/') && t.remote) ? HUB : '') + (local ? PC : '');
+      if (g.active || mode === 'branch:' + g.name) out.push(`<span class="chip" style="color:${color(row.id)}" title="${esc(here.map(t => t.name).join(', ') + (local?.worktree ? ` · open in folder ${local.worktree}` : ''))}">${where}${esc(label)}</span>` +
+        (diff && (diff.ahead || diff.behind) ? `<span class="diff" title="${esc(difference(diff))}">${diff.ahead ? '↑' + diff.ahead : ''}${diff.ahead && diff.behind ? ' ' : ''}${diff.behind ? '↓' + diff.behind : ''}</span>` : ''));
       else hidden.push(label);
     }
     const names = new Set(data.tips.map(t => t.name));
@@ -206,6 +236,8 @@ summary svg{height:58px}
   function render() {
     $('history').innerHTML = rows.slice(0,limit).map((row,i) => {
       const n = row.commit;
+      if (n.sha === WIP) return `<details data-index="${i}" class="wip"><summary>${drawing(row)}
+        <span class="what"><span class="title">${esc(n.title)}</span></span></summary></details>`;
       return `<details data-index="${i}" class="${n.parents.length > 1 ? 'merge' : ''}"><summary>${drawing(row)}
         <span class="what"><span class="chips">${chips(row)}</span><span class="title" title="${esc(n.title)}">${esc(n.title || '(No subject)')}</span></span>
         <span class="who">${esc(n.author)}</span><time class="when" datetime="${esc(n.date)}" title="${esc(new Date(n.date).toLocaleString('en-US'))}">${esc(when(n.date))}</time>
@@ -221,37 +253,64 @@ summary svg{height:58px}
     const tips = chosen.flatMap(g => g.tips.map(t => t.sha));
     const visible = mode === ALL ? null : ancestors(tips);
     const commits = data.commits.filter(c => !visible || visible.has(c.sha));
+    // On top because it is the newest state, even when the checked-out branch is old.
+    const wip = data.dirty > 0 && commits.some(c => c.sha === data.head);
+    if (wip) commits.unshift({sha:WIP,parents:[data.head],refs:[],pushed:false,
+      title:`${data.dirty} uncommitted file${data.dirty === 1 ? '' : 's'}${data.current ? ' on ' + data.current : ''}`});
     const main = data.tips.find(t => t.name === data.default);
     const start = mode.startsWith('branch:') ? chosen[0].tips.find(t => byId.has(t.sha))?.sha : main?.sha;
     rows = layout(commits,start);
     rows.width = 16 + STEP * Math.max(1,...rows.map(r => Math.max(r.lane,...r.lines.map(l => Math.max(l[1],l[2]))) + 1));
     root.host.style.setProperty('--graph',rows.width + 'px');
     limit = PAGE;
-    $('count').textContent = `${rows.length} commit${rows.length === 1 ? '' : 's'}`;
+    const total = rows.length - wip;
+    $('count').textContent = `${total} commit${total === 1 ? '' : 's'}`;
     const inactive = branches.filter(g => !g.active).length;
     $('toggle').hidden = mode === ACTIVE && !inactive;
     $('toggle').textContent = mode === ACTIVE ? `Show ${inactive} inactive` : 'Show active only';
     const g = branches.find(b => b.name === data.current);
-    $('current').textContent = data.current ? `Checked out: ${data.current}${g && !g.active ? ' (inactive)' : ''}` : 'Detached HEAD';
+    const diff = g?.tips.find(t => !t.remote)?.compare;
+    $('current').textContent = data.current ? `Checked out: ${data.current}${diff ? ' · ' + (diff.ahead || diff.behind ? difference(diff) : 'same as ' + diff.base) : ''}` : 'Detached HEAD';
     render();
   }
 
   function populate(item) {
     if (item.children.length > 1) return;
     const row = rows[item.dataset.index], n = row.commit, files = n.files || [];
+    if (n.sha === WIP) {
+      item.insertAdjacentHTML('beforeend','<div class="open"><span></span><div class="body"><p>These changes exist only on this computer and belong to no commit yet.</p></div></div>');
+      return;
+    }
     const sum = key => files.reduce((s,f) => s + (Number(f[key]) || 0),0);
     const parents = n.parents.map(p => rows.some(r => r.commit.sha === p) ?
       `<button data-parent="${esc(p)}">${short(p)}</button>` : `<code>${short(p)}</code>`).join(' ');
+    const here = data.tips.filter(t => !t.remote && t.sha === n.sha && (t.compare || t.worktree)).map(t => `<div>${esc(t.name)}${
+      t.compare ? ' · ' + esc(t.compare.ahead || t.compare.behind ? difference(t.compare) : 'same as ' + t.compare.base) : ''}${
+      t.worktree ? ' · open in folder ' + esc(t.worktree) : ''}</div>`).join('');
     const rails = row.after.map(([lane,id]) => `<path d="M${x(lane)} 0V10" stroke="${color(id)}" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join('');
     item.insertAdjacentHTML('beforeend',`<div class="open"><svg class="rails" aria-hidden="true" viewBox="0 0 ${rows.width} 10" preserveAspectRatio="none">${rails}</svg>
       <div class="body"><article><p><b>${esc(n.title)}</b></p>${n.body ? `<p>${esc(n.body)}</p>` : ''}
         <dl><dt>Commit</dt><dd><code>${esc(n.sha)}</code></dd><dt>Author</dt><dd>${esc(n.author)}</dd>
           <dt>Date</dt><dd>${esc(new Date(n.date).toLocaleString('en-US'))}</dd>
-          <dt>Remote</dt><dd>${n.pushed ? 'Pushed' : 'Local only'}</dd><dt>Parents</dt><dd>${parents || 'Root commit'}</dd></dl></article>
+          <dt>Remote</dt><dd>${n.pushed ? 'Pushed' : 'Local only'}</dd><dt>Parents</dt><dd>${parents || 'Root commit'}</dd>${here ? `<dt>Local branches</dt><dd>${here}</dd>` : ''}</dl></article>
       <article><p>${files.length} file${files.length === 1 ? '' : 's'} <span class="add">+${sum('added')}</span> <span class="del">−${sum('deleted')}</span></p>
         <div class="files">${files.map(f => `<div class="file"><span>${esc(f.path)}</span><span class="add">+${esc(f.added)}</span><span class="del">−${esc(f.deleted)}</span></div>`).join('')}</div></article></div></div>`);
   }
 
+  $('refresh').onclick = async () => {
+    const button = $('refresh');
+    button.disabled = true;
+    button.textContent = 'Refreshing…';
+    $('note').textContent = '';
+    try {
+      const fresh = await refresh();
+      if (fresh) window.showGraph(fresh,refresh,$('branch').value);  // null: another project is open now
+    } catch (e) {
+      $('note').textContent = e.message;
+    }
+    button.disabled = false;
+    button.textContent = 'Refresh from GitHub';
+  };
   $('branch').onchange = build;
   $('toggle').onclick = () => { $('branch').value = $('branch').value === ACTIVE ? ALL : ACTIVE; build(); };
   $('more').onclick = () => {
@@ -271,8 +330,11 @@ summary svg{height:58px}
     item.scrollIntoView({block:'center'});
     item.firstElementChild.focus({preventScroll:true});
   };
-  window.showGraph = payload => {
+  window.showGraph = (payload,refreshWith,mode) => {
     data = payload;
+    refresh = refreshWith;
+    $('note').textContent = '';
+    $('fetched').textContent = data.fetched ? `GitHub data from ${when(data.fetched)}` : 'GitHub data never refreshed';
     const empty = !data?.commits?.length;
     $('content').hidden = empty;
     $('status').hidden = !empty;
@@ -280,6 +342,7 @@ summary svg{height:58px}
     byId = new Map(data.commits.map(c => [c.sha,c]));
     classify();
     controls();
+    if ([...$('branch').options].some(o => o.value === mode && !o.disabled)) $('branch').value = mode;
     build();
   };
 })();

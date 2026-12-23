@@ -37,6 +37,19 @@ def start():
     click.echo(f"A2A Link: {'started' if started else 'already running'} at {address}/")
 
 
+@main.command("add-project")
+@click.argument("folder", type=click.Path(exists=True, file_okay=False))
+@click.option("--name", default=None, help="Nazwa w panelu; domyślnie nazwa folderu.")
+def add_project(folder, name):
+    """Dodaj repozytorium Git do listy projektów w panelu."""
+    from balancer import settings
+    try:
+        added = settings.add_project(folder, name)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Projekt {added} jest na liście. Odśwież stronę panelu.")
+
+
 @main.command()
 def status():
     """Tabela zadań."""
