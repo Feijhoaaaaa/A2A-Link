@@ -74,7 +74,8 @@ def ensure_local_runner(base_url: str) -> None:
     """Start the runner unless it is running. A lost race is harmless: the second one exits."""
     starting = runner_dir() / "starting"
     try:
-        recent = 0 <= time.time() - starting.stat().st_mtime < START_GRACE_S
+        # File times can be slightly ahead of time.time() on Windows.
+        recent = abs(time.time() - starting.stat().st_mtime) < START_GRACE_S
     except FileNotFoundError:
         recent = False
     if recent or runner_active():
