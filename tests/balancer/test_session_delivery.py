@@ -748,3 +748,27 @@ def test_delivery_feed_is_local_only(db_path, peer, headers):
     r = TestClient(from_peer, base_url="http://127.0.0.1").get("/test-deliveries", headers=headers)
 
     assert (r.status_code, r.json()["error"]) == (403, "forbidden_origin")
+
+
+def test_a_participant_can_read_only_its_own_request(client, conn):
+    ref = managed_turn(client)
+    created(client, ref)
+    own = {"issue_id": ref["issue_id"], "participant": ref["participant"]}
+
+    response = client.get("/test-requests/req-1", params=own)
+
+    assert response.status_code == 200 and "session_ref" not in response.json()
+    assert client.get("/test-requests/req-1", params={**own, "participant": "codex"}).status_code == 404
+    assert client.get("/test-requests/req-1", params={**own, "issue_id": "other"}).status_code == 404
+
+
+def test_passing_lines_never_reach_the_agent(client, conn):
+    ref = managed_turn(client)
+    created(client, ref)
+    passing = "\n".join(f"tests/test_a.py::test_{n} PASSED" for n in range(300))
+    finish(conn, claim(conn, "linux"), stdout_tail=passing + "\n=== 300 passed in 1.00s ===")
+    end_origin_turn(client, ref)
+
+    [item] = ready(client)
+
+    assert "300 passed" in item["reservation"]["prompt"] and "PASSED" not in item["reservation"]["prompt"]

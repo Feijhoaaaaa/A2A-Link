@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "a2a-link"
-version = "2.3.0"
+version = "2.4.0"
 description = "Local-first balancer + MCP delegation server for Claude Code / Codex CLI"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,6 +15,9 @@ dependencies = [
     "httpx",
     "click",
     "mcp>=2,<3",
+    "pyte",
+    "pywinpty>=3; sys_platform == 'win32'",
+    "ptyprocess; sys_platform != 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -27,10 +30,11 @@ a2a-link-runner = "mcp_server.test_runner:main"
 a2a-chatgpt = "mcp_server.chatgpt:main"
 
 [tool.setuptools.packages.find]
-include = ["balancer*", "mcp_server*"]
+include = ["balancer*", "mcp_server*", "config"]
 
 [tool.setuptools.package-data]
-balancer = ["static/*.html"]
+balancer = ["static/*.html", "static/*.ico"]
+config = ["agent-profiles.example.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -7,9 +7,10 @@ import time
 from pathlib import Path
 
 import httpx
-import uvicorn
 
+from balancer import settings
 from balancer.app import create_app
+from balancer.serving import local_server
 
 PROJECT = Path(__file__).resolve().parents[1]
 START_LOCK = threading.Lock()
@@ -23,6 +24,9 @@ def _ready(client):
     response.raise_for_status()
     if response.json().get("info", {}).get("title") != "A2A_Link balancer":
         raise ValueError("The configured address serves a different application")
+    paths = response.json().get("paths")
+    if paths is not None and "get" not in paths.get("/test-deliveries", {}):
+        raise RuntimeError("The balancer is incompatible. Start the matching A2A Link version.")
     return True
 
 
@@ -50,9 +54,8 @@ def ensure_balancer(client, address):
             # Another MCP process may already be starting the shared listener.
         else:
             try:
-                db = PROJECT / os.environ.get("A2A_LINK_DB", "a2a_link.db")
-                server = uvicorn.Server(uvicorn.Config(create_app(str(db)), access_log=False,
-                                                       log_config=None))
+                db = PROJECT / settings.database()
+                server = local_server(create_app(str(db)), access_log=False, log_config=None)
                 threading.Thread(target=server.run, kwargs={"sockets": [listener]},
                                  name="a2a-balancer", daemon=True).start()
             except Exception:

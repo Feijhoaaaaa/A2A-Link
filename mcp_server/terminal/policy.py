@@ -67,6 +67,11 @@ class CommandPolicy:
             return self.default, f"default level for {self.name!r}"
         return best.level, f"rule {self.name} {' '.join(best.prefix)}".rstrip()
 
+    def denied_arg(self, args: list[str]) -> str | None:
+        """The first argument that `deny_args` forbids, also in its --flag=value form."""
+        return next((arg for arg in args for denied in self.deny_args
+                     if arg == denied or (denied.startswith("-") and arg.startswith(denied + "="))), None)
+
 
 @dataclass(frozen=True)
 class Policy:
@@ -215,10 +220,10 @@ def evaluate(policy: Policy, argv: list[str], cwd: str) -> Decision:
         return Decision(Level.DENY, f"cwd {wd} is outside allowed roots")
 
     args = argv[1:]
+    denied = cmd.denied_arg(args)
+    if denied is not None:
+        return Decision(Level.DENY, f"argument {denied!r} is denied for {key!r}")
     for arg in args:
-        for denied in cmd.deny_args:
-            if arg == denied or (denied.startswith("-") and arg.startswith(denied + "=")):
-                return Decision(Level.DENY, f"argument {arg!r} is denied for {key!r}")
         for cand in _path_candidates(arg):
             if _looks_like_path(cand):
                 target = (wd / os.path.expanduser(cand)).resolve()

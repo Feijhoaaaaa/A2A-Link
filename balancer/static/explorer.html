@@ -1,0 +1,338 @@
+<div id="axExplorer">
+  <div class="ax-top">
+    <strong>API Explorer</strong>
+    <span id="axVersion" role="status">Loading API definition…</span>
+    <button type="button" id="axReload">Reload schema</button>
+  </div>
+  <div class="ax-grid">
+    <div class="ax-index">
+      <div class="ax-search">
+        <input id="axQuery" type="search" aria-label="Filter operations and schemas" placeholder="Search paths or models" autocomplete="off">
+        <select id="axMethod" aria-label="Method or schemas">
+          <option value="">All methods</option>
+          <option>GET</option><option>POST</option><option>PUT</option>
+          <option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+          <option value="schema">Schemas</option>
+        </select>
+      </div>
+      <div id="axItems" aria-label="API entries"></div>
+    </div>
+    <div id="axPanel" aria-label="API details"></div>
+  </div>
+</div>
+<style>
+#axExplorer{--ax-line:#262626;--ax-muted:#a0a0a0;--ax-lime:#d4ff00;--ax-font:Consolas,'Courier New',monospace;min-width:0;color:white;font:14px/1.5 'Segoe UI',Arial,sans-serif}
+#axExplorer *{box-sizing:border-box;min-width:0}
+#axExplorer .ax-top,#axExplorer .ax-actions,#axExplorer .ax-search,#axExplorer .ax-path{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#axExplorer .ax-top{margin:0 0 16px}
+#axExplorer .ax-top strong{font-size:22px;letter-spacing:-.6px}
+#axExplorer #axVersion{font:12px var(--ax-font);color:var(--ax-muted);margin-right:auto;overflow-wrap:anywhere}
+#axExplorer .ax-grid{display:grid;grid-template-columns:minmax(290px,32%) minmax(0,1fr);background:#0d0d0d;border:1px solid var(--ax-line);border-radius:7px;overflow:hidden}
+#axExplorer .ax-index{border-right:1px solid var(--ax-line)}
+#axExplorer .ax-search{padding:12px;gap:6px;border-bottom:1px solid var(--ax-line)}
+#axExplorer :is(button,input,textarea,select){border:1px solid #444;border-radius:4px;padding:8px 10px;font:13px/1.4 'Segoe UI',Arial,sans-serif;color:#fff;background:#101010;max-width:100%;min-height:36px}
+#axExplorer :is(input,textarea){background:#000;width:100%;font-family:var(--ax-font)}
+#axExplorer #axQuery{flex:1 1 124px;font-family:inherit}
+#axExplorer button,#axExplorer select,#axExplorer summary{cursor:pointer}
+#axExplorer button:hover,#axExplorer summary:hover{background:#1b1b1b}
+#axExplorer button:disabled{opacity:.55;cursor:default}
+#axExplorer :focus-visible{outline:2px solid var(--ax-lime);outline-offset:-2px}
+#axExplorer #axItems{overflow:auto;max-height:clamp(340px,69vh,900px);scrollbar-color:#454545 #111}
+#axExplorer #axItems button{display:grid;grid-template-columns:52px 1fr;width:100%;text-align:left;gap:8px;align-items:baseline;padding:12px;border:0;border-bottom:1px solid #202020;border-radius:0;font:12px/1.5 var(--ax-font);overflow-wrap:anywhere;background:transparent}
+#axExplorer #axItems button:hover{background:#161616}
+#axExplorer #axItems button[aria-current=true]{background:#d4ff000c;box-shadow:inset 3px 0 var(--ax-lime)}
+#axExplorer .ax-method{font:bold 12px var(--ax-font);color:var(--ax-lime)}
+#axExplorer [data-method=POST]{color:#87bfff}
+#axExplorer :is([data-method=PUT],[data-method=PATCH]){color:#ffbc5e}
+#axExplorer [data-method=DELETE],#axExplorer .ax-error{color:#ff7979}
+#axExplorer [data-method=schema]{color:#c4a0ff}
+#axExplorer #axPanel{padding:20px;overflow-wrap:anywhere}
+#axExplorer .ax-path{font:600 16px/1.4 var(--ax-font);gap:12px}
+#axExplorer h3{margin:12px 0;font:600 15px/1.5 'Segoe UI',Arial,sans-serif}
+#axExplorer p{color:#c3c3c3;margin:8px 0 14px;white-space:pre-wrap}
+#axExplorer #axItems p{padding:12px}
+#axExplorer details{border-top:1px solid var(--ax-line);margin:0;padding:0;box-shadow:none;background:transparent}
+#axExplorer summary{padding:12px 0;font-weight:600;display:list-item;list-style:revert}
+#axExplorer summary:before{display:none}
+#axExplorer pre{background:#000;border:1px solid var(--ax-line);border-radius:4px;color:#dedede;font:12px/1.6 var(--ax-font);padding:12px;margin:6px 0 14px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;scrollbar-color:#444 #111}
+#axExplorer form{display:grid;gap:12px;margin:0;padding:14px 0;border-top:1px solid var(--ax-line)}
+#axExplorer label{display:grid;gap:6px;font:13px/1.5 var(--ax-font)}
+#axExplorer textarea{resize:vertical;min-height:132px}
+#axExplorer .ax-note{color:var(--ax-muted);font:12px/1.5 var(--ax-font)}
+#axExplorer button.ax-send{background:var(--ax-lime);border-color:var(--ax-lime);font-weight:600;color:black}
+#axExplorer button.ax-send:hover{background:#e8ff78}
+#axExplorer [hidden]{display:none!important}
+@media(max-width:980px){
+  #axExplorer .ax-grid{grid-template-columns:minmax(0,1fr)}
+  #axExplorer .ax-index{border:0;border-bottom:1px solid #444}
+  #axExplorer #axItems{max-height:180px}
+  #axExplorer #axPanel{padding:14px}
+  #axExplorer .ax-top strong{font-size:19px}
+  #axExplorer :is(button,input,select){min-height:40px}
+}
+</style>
+<script>
+(() => {
+  const id = name => document.getElementById('ax' + name);
+  const items = id('Items'), panel = id('Panel'), query = id('Query'), method = id('Method');
+  const json = value => JSON.stringify(value, null, 2);
+  let spec, entries = [], current, loading, active;
+  function element(tag, text, cls) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function button(label, fn) {
+    const b = element('button', label);
+    b.type = 'button';
+    b.onclick = fn;
+    return b;
+  }
+  function badge(verb) {
+    const b = element('span', verb === 'schema' ? 'MODEL' : verb, 'ax-method');
+    b.dataset.method = verb;
+    return b;
+  }
+  function unpack(schema) {
+    if (!schema?.$ref?.startsWith('#/components/')) return schema;
+    const [, , section, key] = schema.$ref.split('/');
+    return spec.components?.[section]?.[key] ?? schema;
+  }
+  function sample(schema, depth = 0) {
+    const s = unpack(schema);
+    if (!s || depth > 5) return null;
+    if ('example' in s) return s.example;
+    if ('default' in s) return s.default;
+    if (s.enum) return s.enum[0];
+    if ('const' in s) return s.const;
+    const variants = s.anyOf || s.oneOf || s.allOf;
+    if (variants) return sample(variants.find(v => v.type !== 'null'), depth + 1);
+    if (s.type === 'object' || s.properties) {
+      return Object.fromEntries(Object.entries(s.properties || {}).filter(([k]) => s.required?.includes(k))
+        .map(([k, v]) => [k, sample(v, depth + 1)]));
+    }
+    if (s.type === 'array') return [sample(s.items, depth + 1)];
+    if (s.type === 'boolean') return false;
+    if (['integer','number'].includes(s.type)) return s.minimum ?? 0;
+    return '';
+  }
+  function section(title, content) {
+    const box = element('details');
+    box.append(element('summary', title), element('pre', json(content)));
+    panel.append(box);
+  }
+  function renderIndex() {
+    items.replaceChildren();
+    const needle = query.value.toLowerCase().trim();
+    for (const entry of entries) {
+      if (method.value ? method.value !== entry.verb : entry.verb === 'schema') continue;
+      if (!entry.search.includes(needle)) continue;
+      const item = button('', () => choose(entry));
+      item.append(badge(entry.verb), element('span', entry.path));
+      item.setAttribute('aria-current', String(entry === current));
+      items.append(item);
+    }
+    if (!items.childElementCount) items.append(element('p', 'No results. Try a different filter.'));
+  }
+  function choose(entry) {
+    if (current === entry) return;
+    active?.abort();
+    current = entry;
+    panel.replaceChildren();
+    renderIndex();
+    const heading = element('div', undefined, 'ax-path');
+    heading.append(badge(entry.verb), element('span', entry.path));
+    panel.append(heading);
+    const {op, path, verb} = entry;
+    if (verb === 'schema') {
+      panel.append(element('pre', json(op)));
+      return;
+    }
+    if (op.summary) panel.append(element('h3', op.summary));
+    if (op.description) panel.append(element('p', op.description));
+    const params = [...(spec.paths[path].parameters || []), ...(op.parameters || [])].map(unpack);
+    if (params.length) section('Parameters (' + params.length + ')', params);
+    const body = unpack(op.requestBody);
+    const schema = body?.content?.['application/json']?.schema;
+    if (body) section('Request body', schema ? unpack(schema) : body);
+    section('Responses', op.responses || {});
+    if (body && !schema || path.startsWith('/test-snapshots/') || path.endsWith('/snapshot')) {
+      panel.append(element('p', 'Use the runner client for binary transfers.'));
+      return;
+    }
+    if (params.some(p => !['query','path'].includes(p.in))) {
+      panel.append(element('p', 'Use the API client for operations requiring custom headers or cookies.'));
+      return;
+    }
+    const form = element('form');
+    form.autocomplete = 'off';
+    form.append(element('h3', 'Request'));
+    const controls = params.map(p => {
+      const field = element('input');
+      field.required = p.required || p.in === 'path';
+      field.placeholder = String(p.schema?.default ?? p.schema?.type ?? 'Optional');
+      if (path === '/events' && p.name === 'once') field.value = 'true';
+      const label = element('label', p.name + ' · ' + p.in + (field.required ? ' · required' : ''));
+      if (p.description) label.append(element('span', p.description, 'ax-note'));
+      label.append(field);
+      form.append(label);
+      return {p, field};
+    });
+    let editor;
+    if (schema) {
+      editor = element('textarea');
+      editor.spellcheck = false;
+      editor.required = !!body.required;
+      editor.value = json(sample(schema));
+      const label = element('label', 'JSON body' + (body.required ? ' · required' : ''));
+      label.append(editor);
+      form.append(label);
+    }
+    const writes = !['GET','HEAD','OPTIONS'].includes(verb);
+    const actions = element('div', undefined, 'ax-actions');
+    const send = element('button', writes ? 'Review request' : 'Send request', 'ax-send');
+    send.type = 'submit';
+    const cancel = button('Stop waiting', () => active?.abort());
+    cancel.hidden = true;
+    const status = element('div');
+    status.setAttribute('role','status');
+    const output = element('pre');
+    output.hidden = true;
+    function report(label, text, failed = false) {
+      status.textContent = label;
+      status.className = failed ? 'ax-error' : 'ax-note';
+      output.textContent = text || '';
+      output.hidden = !text;
+    }
+    function request() {
+      let route = path;
+      const qs = new URLSearchParams();
+      for (const {p,field} of controls) {
+        const value = field.value.trim();
+        if (field.required && !value) throw Error('Enter ' + p.name + '.');
+        if (!value) continue;
+        if (p.in === 'path') {
+          if (/[\\/]/.test(value) || value === '.' || value === '..') throw Error('Enter a single path segment for ' + p.name + '.');
+          route = route.replaceAll('{' + p.name + '}', encodeURIComponent(value));
+        } else qs.append(p.name, value);
+      }
+      const url = new URL(route, location.origin);
+      if (!route.startsWith('/') || route.startsWith('//') || url.origin !== location.origin ||
+          url.pathname !== route || url.hash || url.search) throw Error('Invalid API path.');
+      url.search = qs;
+      const payload = editor?.value.trim();
+      if (payload) JSON.parse(payload);
+      return {url, payload};
+    }
+    function curl() {
+      try {
+        const {url, payload} = request();
+        const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+        let command = 'curl -X ' + verb + ' ' + quote(url.href);
+        if (payload) command += " -H 'Content-Type: application/json' --data-raw " + quote(payload);
+        report('cURL · POSIX shell · review before sharing', command);
+      } catch (e) { report('Invalid request', e.message, true); }
+    }
+    const preview = button('Show cURL', curl);
+    actions.append(send, preview, cancel);
+    if (writes) form.append(element('span', 'This operation can change live data. Check the request before confirming.', 'ax-note'));
+    form.append(actions, status, output);
+    panel.append(form);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (send.disabled) return;
+      let controller, timer;
+      try {
+        const {url,payload} = request();
+        if (writes && !window.confirm('Send ' + verb + ' ' + url.pathname + url.search + '?\n\nThis may change live data.')) return;
+        active = controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), 65000);
+        send.disabled = preview.disabled = true;
+        cancel.hidden = false;
+        report('Waiting for response…');
+        const started = performance.now();
+        const res = await fetch(url, {
+          method: verb, mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal,
+          ...(payload ? {body: payload, headers: {'Content-Type': 'application/json'}} : {})
+        });
+        let text = '', truncated = false;
+        if (res.body) {
+          const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            text += value;
+            if (text.length > 262144 || res.headers.get('content-type')?.includes('text/event-stream')) {
+              truncated = true;
+              text = text.slice(0, 262144);
+              await reader.cancel();
+              break;
+            }
+          }
+        }
+        if (!truncated) {
+          try { text = json(JSON.parse(text)); } catch { /* Plain text and empty responses. */ }
+        }
+        report('HTTP ' + res.status + ' · ' + Math.round(performance.now()-started) + ' ms' +
+          (truncated ? ' · preview only' : ''), text || '(empty response)', !res.ok);
+      } catch (e) {
+        report(controller ? 'Request interrupted' : 'Invalid request',
+          controller?.signal.aborted ? 'Stopped waiting. The server may still process the request.' : e.message, true);
+      } finally {
+        clearTimeout(timer);
+        if (active === controller) active = null;
+        send.disabled = preview.disabled = false;
+        cancel.hidden = true;
+      }
+    };
+  }
+  async function load() {
+    const res = await fetch('/openapi.json', {mode:'same-origin', redirect:'error', cache:'no-store'});
+    if (!res.ok) throw Error('HTTP ' + res.status);
+    spec = await res.json();
+    entries = [];
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      for (const [name, op] of Object.entries(methods)) {
+        const verb = name.toUpperCase();
+        if (!['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].includes(verb)) continue;
+        entries.push({path, verb, op, search:[verb,path,op.summary,op.operationId,...(op.tags || [])].join(' ').toLowerCase()});
+      }
+    }
+    id('Version').textContent = 'OpenAPI ' + spec.openapi + ' · ' + entries.length + ' operations';
+    for (const [path, op] of Object.entries(spec.components?.schemas || {})) {
+      entries.push({path, verb:'schema', op, search:path.toLowerCase()});
+    }
+  }
+  window.showExplorer = async (hash = '') => {
+    try {
+      if (!loading) loading = load();
+      await loading;
+      let key = hash.split('/').pop().split('?')[0];
+      try { key = decodeURIComponent(key); } catch { key = ''; }
+      const target = entries.find(e => e.verb !== 'schema' && e.op.operationId === key) ||
+        entries.find(e => e.verb === 'GET' && e.path === '/usage') || entries[0];
+      if (!target) throw Error('No operations found');
+      if (current === target) return;
+      query.value = method.value = '';
+      choose(target);
+      const item = items.querySelector('[aria-current=true]');
+      if (item) items.scrollTop = item.getBoundingClientRect().top - items.getBoundingClientRect().top;
+    } catch (e) {
+      loading = null;
+      id('Version').textContent = 'Could not load API definition. ' + e.message;
+    }
+  };
+  id('Reload').onclick = () => {
+    if (id('Reload').disabled) return;
+    id('Reload').disabled = true;
+    loading = null;
+    window.showExplorer(current?.op.operationId || '').finally(() => id('Reload').disabled = false);
+  };
+  query.oninput = renderIndex;
+  method.onchange = () => {
+    renderIndex();
+    items.querySelector('button')?.click();
+  };
+})();
+</script>

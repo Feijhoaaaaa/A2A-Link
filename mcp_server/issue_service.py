@@ -82,8 +82,16 @@ class IssueService:
     def create_test_request(self, **body: Any) -> dict[str, Any]:
         return self._request("POST", "/test-requests", json=body)
 
-    def get_test_request(self, request_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/test-requests/{request_id}")
+    def get_test_request(self, request_id: str, **scope: str) -> dict[str, Any]:
+        return self._request("GET", f"/test-requests/{request_id}", params=scope)
+
+    def test_log(self, request_id: str, job_id: str, offset: int, limit: int) -> dict[str, Any]:
+        return self._request("GET", f"/test-requests/{request_id}/log",
+                             params={"job_id": job_id, "offset": offset, "limit": limit})
+
+    def supports_deliveries(self) -> bool:
+        schema = self._request("GET", "/openapi.json", timeout=5)
+        return "get" in schema.get("paths", {}).get("/test-deliveries", {})
 
     def test_deliveries(self, *, wait_s: float = 0, limit: int = 10) -> dict[str, Any]:
         """Long-poll the durable outbox; the returned reservations are immutable."""

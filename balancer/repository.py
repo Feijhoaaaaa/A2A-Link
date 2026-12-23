@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from balancer.db import immediate_tx
+from balancer.test_summary import summarize, without_passing
 
 
 def _now() -> str:
@@ -62,16 +63,20 @@ def list_tasks(conn: sqlite3.Connection, status: str | None = None) -> list[sqli
 
 def report_usage(conn: sqlite3.Connection, agent: str, pct_used: float | None = None,
                  window_started_at: str | None = None, weekly_pct_used: float | None = None,
-                 weekly_resets_at: float | None = None) -> None:
+                 weekly_resets_at: float | None = None, now: float | None = None) -> None:
     conn.execute(
-        "INSERT INTO usage (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at)"
-        " VALUES (?, ?, ?, ?, ?)"
+        "INSERT INTO usage (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at,"
+        " updated_at, weekly_updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(agent) DO UPDATE SET"
         " pct_used=COALESCE(excluded.pct_used, usage.pct_used),"
         " window_started_at=COALESCE(excluded.window_started_at, usage.window_started_at),"
         " weekly_pct_used=COALESCE(excluded.weekly_pct_used, usage.weekly_pct_used),"
-        " weekly_resets_at=COALESCE(excluded.weekly_resets_at, usage.weekly_resets_at)",
-        (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at),
+        " weekly_resets_at=COALESCE(excluded.weekly_resets_at, usage.weekly_resets_at),"
+        " updated_at=COALESCE(excluded.updated_at, usage.updated_at),"
+        " weekly_updated_at=COALESCE(excluded.weekly_updated_at, usage.weekly_updated_at)",
+        (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at,
+         now if pct_used is not None else None, now if weekly_pct_used is not None else None),
     )
 
 
@@ -1472,6 +1477,16 @@ def get_test_request(conn: sqlite3.Connection, request_id: str) -> dict | None:
         return None if request is None else _test_request_view(conn, request)
 
 
+def test_request_started_by(conn: sqlite3.Connection, request_id: str, issue_id: str | None,
+                            participant: str | None) -> bool:
+    """Whether this issue participant started the request, without exposing its session_ref."""
+    row = conn.execute("SELECT session_ref FROM test_requests WHERE request_id=?",
+                       (request_id,)).fetchone()
+    ref = _l(row["session_ref"]) if row else None
+    return (isinstance(ref, dict) and ref.get("issue_id") == issue_id
+            and ref.get("participant") == participant)
+
+
 def list_test_requests(conn: sqlite3.Connection, limit: int = 50,
                        now: str | None = None) -> list[dict]:
     """Return newest-updated test requests and reconcile leases in the same transaction."""
@@ -1779,6 +1794,17 @@ def _prompt_text(value, limit: int, *, keep_end: bool = False) -> str:
     return text[-limit:] if keep_end else text[:limit]
 
 
+def _short_result(job: dict) -> dict:
+    """The result without passing tests, which would only cost the agent tokens."""
+    result = dict(job["result"] or {})
+    out, err = (str(result.get(name) or "") for name in ("stdout_tail", "stderr_tail"))
+    if job["state"] == "succeeded":
+        result.update(stdout_tail=summarize(out, err, succeeded=True)["summary"], stderr_tail="")
+    else:
+        result.update(stdout_tail=without_passing(out), stderr_tail=without_passing(err))
+    return result
+
+
 def _delivery_prompt(request_id: str, snapshot_sha256: str, profile, summary: dict,
                      jobs: list[dict]) -> str:
     command = profile.get("argv", profile) if isinstance(profile, dict) else {"profile": profile}
@@ -1793,8 +1819,9 @@ def _delivery_prompt(request_id: str, snapshot_sha256: str, profile, summary: di
     # Passing targets go last, so the hard cap can never hide a failing one.
     ordered = sorted(jobs, key=lambda job: job["state"] == "succeeded")
     facts = []
+    ordered = [{**job, "result": _short_result(job)} for job in ordered]
     for job in ordered:
-        result = job["result"] or {}
+        result = job["result"]
         facts.append("\n".join((
             f"- {job['state']} target={_prompt_text(_j(job['target']), 120)}"
             f" runner={job['runner_id'] or 'none'} os={job['runner_platform'] or 'unknown'}",
@@ -1808,7 +1835,7 @@ def _delivery_prompt(request_id: str, snapshot_sha256: str, profile, summary: di
     for succeeded in (False, True):
         wanted = [(job, name) for job in ordered if (job["state"] == "succeeded") is succeeded
                   for name in ("error", "stdout_tail", "stderr_tail")
-                  if (job["result"] or {}).get(name)]
+                  if job["result"].get(name)]
         for index, (job, name) in enumerate(wanted):
             # 40 covers the excerpt label and indentation.
             limit = min(DELIVERY_TAIL_MAX_CHARS, spare // (len(wanted) - index) - 40)

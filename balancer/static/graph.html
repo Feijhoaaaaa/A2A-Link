@@ -1,0 +1,286 @@
+<div id="gitTimeline"></div>
+<template id="gitTimelineMarkup">
+<style>
+:host{display:block;min-width:0;color:#fff;--lime:#d4ff00;--border:#262626;--mono:Consolas,'Courier New',monospace;font:14px 'Segoe UI',Arial,sans-serif;color-scheme:dark;container-type:inline-size}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+.panel{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#0d0d0d}
+.toolbar{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--border)}
+button,select{min-height:34px;background:#121212;color:#eee;border:1px solid #363636;border-radius:5px;font:13px 'Segoe UI',Arial,sans-serif;padding:6px 11px;cursor:pointer}
+select{width:min(100%,320px)}
+button:hover,select:hover{background:#242424}
+.link{background:none;border:0;padding:4px 0;min-height:0;color:var(--lime);text-decoration:underline;text-underline-offset:3px}
+.link:hover{background:none;color:#fff}
+:focus-visible{outline:2px solid var(--lime);outline-offset:-2px}
+.muted{color:#aaa;font-size:13px}
+.push{margin-left:auto}
+#status{padding:24px;color:#aaa;line-height:1.6}
+details+details>summary{border-top:1px solid #1b1b1b}
+summary{display:grid;grid-template-columns:var(--graph) minmax(0,1fr) minmax(0,9rem) 6.5rem 4.6rem;gap:0 14px;align-items:center;height:40px;padding-right:16px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:hover,details[open]>summary{background:#171717}
+summary svg{display:block;height:40px;width:var(--graph)}
+.what{display:flex;gap:8px;align-items:center;min-width:0}
+.title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.merge .title{color:#aaa}
+.chip{flex:none;max-width:16rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px var(--mono);padding:3px 7px;border-radius:4px;border:1px solid currentColor}
+.chip.more{color:#aaa;border-color:#3a3a3a}
+.chip.head{background:var(--lime);color:#000;border-color:var(--lime);font-weight:bold}
+.who,.when{color:#aaa;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.when{text-align:right;font-variant-numeric:tabular-nums}
+code{font:13px var(--mono);color:#ccc}
+.open{display:grid;grid-template-columns:var(--graph) minmax(0,1fr);background:#121212}
+.rails{width:var(--graph);height:100%;min-height:100%}
+.body{display:grid;grid-template-columns:1.15fr 1fr;gap:28px;padding:12px 16px 20px 14px;min-width:0}
+article{min-width:0;overflow-wrap:anywhere}
+p{white-space:pre-wrap;line-height:1.55;margin:0 0 14px;color:#ddd;max-width:75ch}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;margin:0;font-size:13px}
+dt{color:#aaa}dd{margin:0}
+dd button{min-height:26px;padding:2px 7px;font:12px var(--mono);margin-right:5px}
+.files{max-height:300px;overflow:auto;scrollbar-color:#454545 #111}
+.file{display:flex;gap:10px;font:13px var(--mono);padding:7px 0;border-top:1px solid var(--border)}
+.file span:first-child{min-width:0;margin-right:auto}
+.add{color:#97db8c}.del{color:#ff7373}
+#more{display:block;width:100%;border:0;border-top:1px solid var(--border);border-radius:0;min-height:44px}
+@container(max-width:820px){
+summary{grid-template-columns:var(--graph) minmax(0,1fr) 5.2rem;gap:0 8px;padding-right:10px}
+.who,summary>code{display:none}
+.chip{max-width:9rem}
+.body{grid-template-columns:minmax(0,1fr);gap:16px}
+}
+@container(max-width:520px){
+summary,summary svg{height:58px}
+summary svg{height:58px}
+.what{flex-direction:column;align-items:flex-start;gap:3px}
+.title{max-width:100%;order:-1}
+.chips{max-width:100%;overflow:hidden}
+.chip{padding:1px 5px;font-size:11px}
+}
+.chips{display:flex;gap:5px;flex:none;min-width:0}
+.chips:empty{display:none}
+</style>
+<div id="status" class="panel" role="status">Loading Git history…</div>
+<div id="content" class="panel" hidden>
+  <div class="toolbar">
+    <select id="branch" aria-label="Branches to show"></select>
+    <span class="muted" id="count"></span>
+    <button id="toggle" class="link"></button>
+    <span class="muted push" id="current"></span>
+  </div>
+  <div id="history"></div>
+  <button id="more"></button>
+</div>
+</template>
+<script>
+(() => {
+  const root = document.getElementById('gitTimeline').attachShadow({mode:'open'});
+  root.append(document.getElementById('gitTimelineMarkup').content.cloneNode(true));
+  const $ = id => root.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+  const short = sha => esc(sha.slice(0,7));
+  // Lane 0 is always the default branch and keeps the accent colour.
+  const palette = ['#d4ff00','#63adff','#ffb547','#b899ff','#ff6464','#55dfcb','#ef95de'];
+  const color = id => id ? palette[1 + (id - 1) % (palette.length - 1)] : palette[0];
+  const ACTIVE = 'mode:active', ALL = 'mode:all', PAGE = 50, STEP = 16, DAYS = 14;
+  const x = lane => 16 + lane * STEP;
+  let data, byId, branches, rows, limit;
+
+  const plain = t => t.remote ? t.name.replace(/^[^/]+\//,'') : t.name;
+  function ancestors(shas) {
+    const seen = new Set(), queue = [...shas];
+    while (queue.length) {
+      const sha = queue.pop();
+      if (seen.has(sha) || !byId.has(sha)) continue;
+      seen.add(sha);
+      queue.push(...byId.get(sha).parents);
+    }
+    return seen;
+  }
+
+  // One entry per branch name; a local branch and its remote copy belong together.
+  // Active: committed to within two weeks of the newest commit and not merged yet.
+  function classify() {
+    const main = data.tips.find(t => t.name === data.default);
+    const merged = ancestors(main ? [main.sha] : []);
+    const newest = Math.max(...data.tips.map(t => Date.parse(t.date)).filter(Number.isFinite));
+    const groups = new Map();
+    for (const tip of data.tips) {
+      const name = plain(tip);
+      if (!groups.has(name)) groups.set(name,{name,tips:[],isDefault:!!main && name === plain(main)});
+      groups.get(name).tips.push(tip);
+    }
+    for (const g of groups.values()) {
+      g.date = Math.max(...g.tips.map(t => Date.parse(t.date) || 0));
+      const recent = newest - g.date <= DAYS * 864e5;
+      g.active = g.isDefault || recent && g.tips.some(t => byId.has(t.sha) && (!merged.has(t.sha) || g.name === data.current));
+    }
+    branches = [...groups.values()].sort((a,b) => b.isDefault - a.isDefault || b.date - a.date);
+    if (!branches.some(g => g.active)) branches.forEach(g => g.active = true);
+  }
+
+  function controls() {
+    const option = g => {
+      const o = new Option(g.name,'branch:' + g.name);
+      o.disabled = !g.tips.some(t => byId.has(t.sha));
+      return o;
+    };
+    const group = (label,list) => {
+      const el = document.createElement('optgroup');
+      el.label = label;
+      el.append(...list.map(option));
+      return list.length ? [el] : [];
+    };
+    const active = branches.filter(g => g.active);
+    $('branch').replaceChildren(new Option(`Active branches (${active.length})`,ACTIVE), new Option(`All branches (${branches.length})`,ALL),
+      ...group('Active',active), ...group('Inactive',branches.filter(g => !g.active)));
+  }
+
+  // Newest first. Each column waits for one commit; columns meet when it appears.
+  function layout(commits, start) {
+    const shown = new Set(commits.map(c => c.sha));
+    let next = 1, columns = shown.has(start) ? [{sha:start,id:0,reserved:true}] : [];
+    const free = () => { const i = columns.findIndex(c => !c); return i < 0 ? columns.length : i; };
+    return commits.map(commit => {
+      const before = columns.slice();
+      let lane = columns.findIndex(c => c?.sha === commit.sha);
+      const known = lane >= 0;
+      if (!known) { lane = free(); columns[lane] = {sha:commit.sha,id:next++}; }
+      const id = columns[lane].id;
+      const lines = [];
+      before.forEach((c,i) => {
+        if (c && !c.reserved) lines.push(c.sha === commit.sha ? ['in',i,lane,c.id] : ['pass',i,i,c.id]);
+      });
+      columns = columns.map(c => c?.sha === commit.sha ? null : c);
+      commit.parents.forEach((sha,n) => {
+        if (!shown.has(sha)) { if (!n) lines.push(['cut',lane,lane,id]); return; }
+        let to = n ? columns.findIndex(c => c?.sha === sha) : lane;
+        if (to < 0) to = free();
+        if (!n) columns[to] = {sha,id};
+        else if (!columns[to]) columns[to] = {sha,id:next++};
+        else if (columns[to].reserved) columns[to] = {sha,id:columns[to].id};
+        lines.push(['out',lane,to,columns[to].id]);
+      });
+      while (columns.length && !columns.at(-1)) columns.pop();
+      return {commit,lane,id,lines,after:columns.map((c,i) => c && !c.reserved ? [i,c.id] : null).filter(Boolean)};
+    });
+  }
+
+  function drawing(row) {
+    const paths = row.lines.map(([kind,a,b,id]) => {
+      const from = x(a), to = x(b);
+      const d = kind === 'pass' ? `M${from} 0V40` : kind === 'cut' ? `M${from} 20V40` :
+        kind === 'in' ? (a === b ? `M${from} 0V20` : `M${from} 0C${from} 14 ${to} 6 ${to} 20`) :
+        a === b ? `M${from} 20V40` : `M${from} 20C${from} 34 ${to} 26 ${to} 40`;
+      return `<path d="${d}" stroke="${color(id)}" ${kind === 'cut' ? 'stroke-dasharray="3 4"' : ''}/>`;
+    }).join('');
+    const c = color(row.id), merge = row.commit.parents.length > 1;
+    // Round line caps stay circular when narrow rows stretch the drawing.
+    const dot = (fill,size) => `<path d="M${x(row.lane)} 20h.01" stroke="${fill}" stroke-width="${size}" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+    return `<svg aria-hidden="true" viewBox="0 0 ${rows.width} 40" preserveAspectRatio="none"><g fill="none" stroke-width="2">${paths}</g>
+      ${dot(c,merge ? 9 : 12)}${row.commit.pushed ? '' : dot('#0d0d0d',merge ? 5 : 8)}</svg>`;
+  }
+
+  function chips(row) {
+    const sha = row.commit.sha, mode = $('branch').value, out = [], hidden = [];
+    if (sha === data.head) out.push(`<span class="chip head" title="Checked out${data.current ? ': ' + esc(data.current) : ''}">HEAD</span>`);
+    for (const g of branches) {
+      const here = g.tips.filter(t => t.sha === sha);
+      if (!here.length) continue;
+      const label = here.length === g.tips.length || here.some(t => !t.remote) && here.length > 1 ? g.name : here[0].name;
+      if (g.active || mode === 'branch:' + g.name) out.push(`<span class="chip" style="color:${color(row.id)}" title="${esc(here.map(t => t.name).join(', '))}">${esc(label)}</span>`);
+      else hidden.push(label);
+    }
+    const names = new Set(data.tips.map(t => t.name));
+    for (const tag of row.commit.refs.filter(r => !names.has(r))) out.push(`<span class="chip more" title="Tag">${esc(tag)}</span>`);
+    if (hidden.length) out.push(`<span class="chip more" title="${esc(hidden.join(', '))}">${mode === ALL && hidden.length === 1 ? esc(hidden[0]) : `+${hidden.length} inactive`}</span>`);
+    return out.join('');
+  }
+
+  function when(date) {
+    const d = new Date(date), days = (Date.now() - d) / 864e5;
+    if (days < 1 && d.toDateString() === new Date().toDateString()) return d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
+    return d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric'});
+  }
+
+  function render() {
+    $('history').innerHTML = rows.slice(0,limit).map((row,i) => {
+      const n = row.commit;
+      return `<details data-index="${i}" class="${n.parents.length > 1 ? 'merge' : ''}"><summary>${drawing(row)}
+        <span class="what"><span class="chips">${chips(row)}</span><span class="title" title="${esc(n.title)}">${esc(n.title || '(No subject)')}</span></span>
+        <span class="who">${esc(n.author)}</span><time class="when" datetime="${esc(n.date)}" title="${esc(new Date(n.date).toLocaleString('en-US'))}">${esc(when(n.date))}</time>
+        <code>${short(n.sha)}</code></summary></details>`;
+    }).join('');
+    $('more').hidden = rows.length <= limit;
+    $('more').textContent = `Show ${Math.min(PAGE,rows.length - limit)} older commits (${rows.length - limit} left)`;
+  }
+
+  function build() {
+    const mode = $('branch').value;
+    const chosen = branches.filter(g => mode === ALL || (mode === ACTIVE ? g.active : mode === 'branch:' + g.name));
+    const tips = chosen.flatMap(g => g.tips.map(t => t.sha));
+    const visible = mode === ALL ? null : ancestors(tips);
+    const commits = data.commits.filter(c => !visible || visible.has(c.sha));
+    const main = data.tips.find(t => t.name === data.default);
+    const start = mode.startsWith('branch:') ? chosen[0].tips.find(t => byId.has(t.sha))?.sha : main?.sha;
+    rows = layout(commits,start);
+    rows.width = 16 + STEP * Math.max(1,...rows.map(r => Math.max(r.lane,...r.lines.map(l => Math.max(l[1],l[2]))) + 1));
+    root.host.style.setProperty('--graph',rows.width + 'px');
+    limit = PAGE;
+    $('count').textContent = `${rows.length} commit${rows.length === 1 ? '' : 's'}`;
+    const inactive = branches.filter(g => !g.active).length;
+    $('toggle').hidden = mode === ACTIVE && !inactive;
+    $('toggle').textContent = mode === ACTIVE ? `Show ${inactive} inactive` : 'Show active only';
+    const g = branches.find(b => b.name === data.current);
+    $('current').textContent = data.current ? `Checked out: ${data.current}${g && !g.active ? ' (inactive)' : ''}` : 'Detached HEAD';
+    render();
+  }
+
+  function populate(item) {
+    if (item.children.length > 1) return;
+    const row = rows[item.dataset.index], n = row.commit, files = n.files || [];
+    const sum = key => files.reduce((s,f) => s + (Number(f[key]) || 0),0);
+    const parents = n.parents.map(p => rows.some(r => r.commit.sha === p) ?
+      `<button data-parent="${esc(p)}">${short(p)}</button>` : `<code>${short(p)}</code>`).join(' ');
+    const rails = row.after.map(([lane,id]) => `<path d="M${x(lane)} 0V10" stroke="${color(id)}" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join('');
+    item.insertAdjacentHTML('beforeend',`<div class="open"><svg class="rails" aria-hidden="true" viewBox="0 0 ${rows.width} 10" preserveAspectRatio="none">${rails}</svg>
+      <div class="body"><article><p><b>${esc(n.title)}</b></p>${n.body ? `<p>${esc(n.body)}</p>` : ''}
+        <dl><dt>Commit</dt><dd><code>${esc(n.sha)}</code></dd><dt>Author</dt><dd>${esc(n.author)}</dd>
+          <dt>Date</dt><dd>${esc(new Date(n.date).toLocaleString('en-US'))}</dd>
+          <dt>Remote</dt><dd>${n.pushed ? 'Pushed' : 'Local only'}</dd><dt>Parents</dt><dd>${parents || 'Root commit'}</dd></dl></article>
+      <article><p>${files.length} file${files.length === 1 ? '' : 's'} <span class="add">+${sum('added')}</span> <span class="del">−${sum('deleted')}</span></p>
+        <div class="files">${files.map(f => `<div class="file"><span>${esc(f.path)}</span><span class="add">+${esc(f.added)}</span><span class="del">−${esc(f.deleted)}</span></div>`).join('')}</div></article></div></div>`);
+  }
+
+  $('branch').onchange = build;
+  $('toggle').onclick = () => { $('branch').value = $('branch').value === ACTIVE ? ALL : ACTIVE; build(); };
+  $('more').onclick = () => {
+    const open = [...root.querySelectorAll('details[open]')].map(d => d.dataset.index);
+    limit += PAGE;
+    render();
+    open.forEach(i => { root.querySelector(`details[data-index="${i}"]`).open = true; });
+  };
+  $('history').addEventListener('toggle',e => { if (e.target.open) populate(e.target); },true);
+  $('history').onclick = e => {
+    const sha = e.target.dataset?.parent;
+    if (!sha) return;
+    const i = rows.findIndex(r => r.commit.sha === sha);
+    if (i >= limit) { limit = i + PAGE; render(); }
+    const item = root.querySelector(`details[data-index="${i}"]`);
+    item.open = true;
+    item.scrollIntoView({block:'center'});
+    item.firstElementChild.focus({preventScroll:true});
+  };
+  window.showGraph = payload => {
+    data = payload;
+    const empty = !data?.commits?.length;
+    $('content').hidden = empty;
+    $('status').hidden = !empty;
+    if (empty) { $('status').textContent = data?.error || 'No Git history available for this project.'; return; }
+    byId = new Map(data.commits.map(c => [c.sha,c]));
+    classify();
+    controls();
+    build();
+  };
+})();
+</script>

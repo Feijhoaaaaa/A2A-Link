@@ -1,4 +1,4 @@
-# Installing and upgrading A2A-Link 2.3.0
+# Installing and upgrading A2A-Link 2.4.0
 
 ## Fresh installation
 
@@ -6,7 +6,7 @@ Follow the [Install](README.md#install) and [Use Link from any project](README.m
 
 ## Update an existing installation
 
-Stop the balancer and test runner, close Claude Code and Codex, and save any work in the repository. Back up the directory configured by `A2A_LINK_HOME` before the first 2.3.0 start. The database, policy, profiles, logs, snapshots, and worktrees stay outside Git and are preserved by the upgrade.
+Stop the balancer and test runner, close Claude Code and Codex, and save any work in the repository. Back up the directory configured by `A2A_LINK_HOME` before the first 2.4.0 start. The database, policy, profiles, logs, snapshots, and worktrees stay outside Git and are preserved by the upgrade.
 
 ### From 2.1.0 or newer
 
@@ -69,6 +69,15 @@ If the checkout is dirty or `main` has diverged, stop and preserve the local cha
 Restart the balancer and runner, then reopen Claude Code and Codex so they load the updated MCP server. Keep each user-level MCP entry pointed at the same clone and virtual environment. Existing `A2A_LINK_HOME`, `A2A_LINK_DB`, policy, profiles, runner tokens and worktrees remain in place; the new SQLite fields are added through an additive migration.
 
 The updater runs only when explicitly called. It does not update on startup or restart running processes. Installations on 2.1.0 and later can use `a2a-link update`, `agentctl update`, or the `update_a2a_link` MCP tool for future releases.
+
+## Version 2.4.0 changes
+
+- Start the server with `a2a-link start`; `python -m balancer.app` still works.
+- `a2a-link start` and agents use the database in the A2A-Link checkout. If yours is elsewhere, set `A2A_LINK_DB` or `"database"` in `$A2A_LINK_HOME/balancer.json` before the first start. Otherwise a new, empty database is created.
+- The update installs new packages for the Terminal page (`pyte`, and `pywinpty` or `ptyprocess`).
+- Delegated Claude no longer loads your user plugins, skills and hooks. `deny` and `ask` rules still apply. Set `A2A_LINK_CLAUDE_LEAN=0` if you rely on `PreToolUse` hooks.
+- Restart the server and all agent chats after updating. An older server is reported as incompatible.
+- To return to 2.3.0, check out the `v2.3.0` tag and reinstall. Older versions ignore the added columns.
 
 ## Version 2.3.0 changes
 

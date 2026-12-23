@@ -9,6 +9,7 @@ balancer.repository once that surface exists.
 
 import base64
 import hashlib
+import json
 import hmac
 import inspect
 import uuid
@@ -382,7 +383,7 @@ def test_tailscale_serve_allows_same_origin_dashboard_and_state_changes(make_app
 @pytest.mark.parametrize("overrides", [
     {"X-Forwarded-For": "203.0.113.9"},
     {"X-Forwarded-Host": "attacker.ts.net:8088"},
-    {"X-Forwarded-Proto": "https"},
+    {"X-Forwarded-Proto": "https, http"},
     {"Host": "attacker.example", "X-Forwarded-Host": "attacker.example"},
 ])
 def test_tailscale_dashboard_rejects_invalid_proxy_identity(make_app, overrides):
@@ -1133,3 +1134,40 @@ def _end_to_end_real(tmp_path, monkeypatch):
     assert (view["state"], view["cancel_requested"]) == ("cancelled", True)
     assert reopened.get("/test-requests/req-1/log").json()["text"] == "ok\nmore\n"
     assert remote.post("/runners/claim", headers=auth(token)).json() == {"job": None}
+
+
+def test_event_stream_revision_follows_the_request_list(tmp_path, env):
+    client = TestClient(with_peer(create_app(str(tmp_path / "rev.db")), "127.0.0.1"),
+                        base_url="http://127.0.0.1")
+
+    def rev():
+        line = client.get("/events?once=true").text.splitlines()[0]
+        return json.loads(line.removeprefix("data: "))["test_requests_rev"]
+
+    empty = rev()
+    assert empty and rev() == empty
+    upload(client)
+    r = client.post("/test-requests", json={
+        "request_id": "r1", "snapshot_sha256": TAR_SHA, "profile": "python-pytest",
+        "targets": ["linux"], "session_ref": None})
+    assert r.status_code in (200, 201), r.text
+    queued = rev()
+    assert queued not in (None, empty) and rev() == queued
+    assert client.post("/test-requests/r1/cancel").status_code == 200
+    assert rev() not in (None, empty, queued)
+
+
+def test_tailscale_https_is_accepted_and_the_scheme_is_checked(make_app):
+    client = make_app()
+    host = "device.example.ts.net:8443"
+    headers = {"Host": host, "X-Forwarded-For": "100.100.100.100", "X-Forwarded-Host": host,
+               "X-Forwarded-Proto": "https", "Tailscale-User-Login": "tester@example.com",
+               "Tailscale-Headers-Info": "https://tailscale.com/s/serve-headers"}
+    assert client.get("/dashboard", headers=headers).status_code == 200
+    body = {"description": "x"}
+    assert client.post("/tasks", json=body, headers={**headers, "Origin": f"https://{host}"}).status_code < 300
+    for change in ({"Origin": f"http://{host}"}, {"Origin": "https://other.example.ts.net:8443"},
+                   {"X-Forwarded-Proto": "ftp"}):
+        assert client.post("/tasks", json=body, headers={**headers, **change}).status_code == 403
+    without_login = {k: v for k, v in headers.items() if k != "Tailscale-User-Login"}
+    assert client.get("/dashboard", headers=without_login).status_code == 403

@@ -74,7 +74,7 @@ def _audit(path):
     (["python", "-c", "print(1)"], "denied"),
     (["python", "other.py"], "default level"),
     (["python", "hello.py", "../../outside.txt"], "escapes allowed roots"),
-    (["python", "hello.py", "C:/Windows/win.ini"], "escapes allowed roots"),
+    (["python", "hello.py", "C:/Windows/win.ini" if os.name == "nt" else "/etc/passwd"], "escapes allowed roots"),
     (["python", "hello.py", "--out=../x"], "escapes allowed roots"),
     ([], "non-empty"),
     (["python", "hello.py\x00"], "NUL"),
@@ -106,7 +106,8 @@ def test_confirm_args_escalate_safe_to_confirm(setup):
 def test_policy_cannot_allowlist_shell(tmp_path):
     root = tmp_path / "r"; root.mkdir()
     p = tmp_path / "p.json"
-    p.write_text(json.dumps({"allowed_roots": [str(root)], "commands": {"PowerShell.exe": {"default": "safe"}}}))
+    name = "PowerShell.exe" if os.name == "nt" else "bash"
+    p.write_text(json.dumps({"allowed_roots": [str(root)], "commands": {name: {"default": "safe"}}}))
     with pytest.raises(PolicyError, match="never be allowlisted"):
         load_policy(p)
 
@@ -123,6 +124,7 @@ def test_example_policy_parses(tmp_path):
     root = tmp_path / "r"; root.mkdir()
     example["allowed_roots"] = [str(root)]
     example["audit_log"] = str(tmp_path / "audit.jsonl")
+    example["commands"]["python"]["path"] = sys.executable  # the example names a Windows path
     p = tmp_path / "cfg.json"
     p.write_text(json.dumps(example))
     pol = load_policy(p)

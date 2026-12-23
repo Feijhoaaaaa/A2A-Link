@@ -169,7 +169,7 @@ window.addEventListener("message", event => {
     send({id: m.id, error: {code: -32601, message: "Method not found"}});
   }
 });
-request("ui/initialize", {appInfo: {name: "A2A-Link", version: "2.3.0"}, appCapabilities: {},
+request("ui/initialize", {appInfo: {name: "A2A-Link", version: "2.4.0"}, appCapabilities: {},
   protocolVersion: "2026-01-26"}).then(result => {
   theme(result?.hostContext);
   send({method: "ui/notifications/initialized", params: {}});

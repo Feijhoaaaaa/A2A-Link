@@ -51,6 +51,8 @@
   .needs_human, .blocked, .failed, .lost, .partial { color: var(--bad); }
   .cancelled { color: var(--muted); }
   .pending { color: var(--warn); }
+  #testApprovals { display: grid; gap: 12px; margin-bottom: 26px; } #testApprovals[hidden] { display: none; }
+  #testApprovals h2, #testApprovals p { margin: 0; } #testApprovals h2 { font: 600 16px "Segoe UI", Arial; color: #fff; letter-spacing: 0; text-transform: none; }
   .active { color: var(--info); }
   .delivered { color: var(--accent); }
   .undeliverable { color: var(--bad); }
@@ -59,8 +61,12 @@
   .bar { background: #ffffff14; width: min(220px, 40vw); height: 10px; display: inline-block; vertical-align: middle; border-radius: 5px; overflow: hidden; }
   .bar > span { background: var(--accent); height: 100%; display: block; }
   .bar.hot > span { background: var(--bad); }
-  .usage-row { margin: .3rem 0; }
-  .usage-row .who { display: inline-block; min-width: 8.5rem; }
+  .usage-agent + .usage-agent { margin-top: 1.1rem; }
+  .usage-agent b { display: block; color: var(--text); text-transform: capitalize; margin-bottom: .35rem; }
+  .usage-row { display: grid; grid-template-columns: 4rem minmax(3rem, 1fr) 3.2rem minmax(0, 15rem); gap: .75rem; align-items: center; margin: .3rem 0; }
+  .usage-row .bar { width: 100%; }
+  .usage-row .num { color: var(--text); text-align: right; }
+  @media (max-width: 610px) { .usage-row { grid-template-columns: 4rem minmax(3rem, 1fr) 3.2rem; } .usage-row .when { grid-column: 2 / -1; } }
   button { font: inherit; font-size: .85rem; padding: .25rem .7rem; cursor: pointer; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
   button:hover { border-color: var(--muted); }
   button.danger { color: var(--bad); border-color: #f0605a66; }
@@ -78,28 +84,89 @@
   details > summary { cursor: pointer; color: var(--info); margin: .4rem 0; }
   #incidents { margin: 0; padding-left: 1.1rem; max-height: 18rem; overflow: auto; }
   #incidents li { margin: .2rem 0; }
+
+  #details { position:fixed; inset:0 0 0 auto; z-index:5; width:min(580px, 96vw); overflow:auto;
+    padding:0 1.35rem 1rem; margin:0; border-radius:0; background:var(--panel); box-shadow:-12px 0 48px #0007; }
+  #details h3, .actions { display:flex; align-items:center; gap:.6rem; padding:1rem 0;
+    background:var(--panel); position:sticky; top:0; border-bottom:1px solid var(--line); }
+  #d-title { flex:1; overflow-wrap:anywhere; }
+  .actions { top:auto; bottom:0; border:0; border-top:1px solid var(--line); }
+  #stop-agent { margin-left:auto; }
+  #details dd { overflow-wrap:anywhere; }
+  #details .kv { gap:.4rem 1rem; color:var(--text); }
+  #tasks td { padding:.76rem .55rem; vertical-align:middle; }
+  #tasks .name { font-weight:550; overflow-wrap:anywhere; }
+  #tasks tr:focus-visible { outline:2px solid var(--info); outline-offset:-2px; }
+  .who-dot { display:inline-block; width:.56rem; height:.56rem; border-radius:50%; margin-right:.45rem; background:var(--muted); }
+  .who-dot.claude { background:#ef986f; } .who-dot.codex { background:#74dac3; }
+  #period { font:inherit; text-transform:none; letter-spacing:0; background:var(--bg); color:var(--text);
+    padding:.3rem; border:1px solid var(--line); border-radius:6px; margin-left:auto; }
+  #usage-totals { display:flex; flex-wrap:wrap; gap:.75rem; }
+  #usage-totals div { flex:1; padding:.75rem; background:var(--panel-2); border-radius:.5rem; min-width:12rem; }
+  #usage-totals strong { display:block; font-size:1.12rem; margin:.3rem 0; }
+  #details .actions { padding:.7rem 0; }
+  #details .actions button { min-height:36px; }
+  .delegations .scroll { max-height:47vh; }
+  .delegations th { position:sticky; top:0; background:var(--panel); }
+  .delegations th:first-child { width:20%; }
+  .delegations th:last-child { width:18%; }
+  @media(max-width:640px) {
+    #details { width:100vw; padding:0 .9rem; }
+    .delegations { padding:.75rem .4rem; }
+    #tasks td { font-size:.8rem; padding:.65rem .32rem; }
+    .who-dot { display:none; }
+    .delegations h2 { padding-left:.4rem; }
+    #details .kv { grid-template-columns:38% 1fr; }
+  }
 </style>
 </head>
 <body>
+<nav id="rail" aria-label="Main navigation">
+<b>A2A LINK</b>
+<small>Workspace</small>
+<a href="#overview">Overview</a><a href="#tasksPage">Tasks &amp; logs</a><a href="#issuesPage">Issues</a>
+<small>Development</small>
+<a href="#graphPage">Git Graph</a><a href="#githubPage">GitHub</a><a href="#testsPage">Test jobs</a><a href="#terminalPage">Terminal</a>
+<small>Monitoring</small>
+<a href="#analytics">Analytics</a><a href="#incidentsPage">Incidents</a>
+<small>Developer</small>
+<a href="#commandsPage">Slash commands</a><a href="#apiPage">API Explorer</a><a href="#healthPage">Diagnostics</a>
+</nav>
 <header>
-  <h1>A2A_Link operator dashboard</h1>
-  <span class="scope">Local dashboard · optional tailnet access through Tailscale Serve</span>
-  <span id="conn" class="down">connecting…</span>
+  <button id="navToggle" aria-expanded="false" aria-controls="rail">Menu</button>
+  <strong id="pageName">Overview</strong>
+  <div class="project-control">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+    <select id="projectPicker" aria-label="Project"><option value="">All projects</option></select>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </div>
+  <button id="conn" class="down" aria-haspopup="dialog" disabled>Connecting…</button>
 </header>
-
+<dialog id="stopDialog" aria-labelledby="stopTitle">
+  <h2 id="stopTitle">Stop A2A Link?</h2>
+  <p id="stopRunning" hidden></p>
+  <p>This dashboard goes offline. Tasks, logs and settings stay saved.</p>
+  <p>An agent starts A2A Link again when it delegates a task or runs tests through it.</p>
+  <p id="stopError" role="alert" hidden></p>
+  <div><button id="stopCancel" autofocus>Keep running</button><button id="stopConfirm" class="danger">Stop A2A Link</button></div>
+</dialog>
 <main>
-<section class="card">
-  <h2>Usage windows</h2>
+<a id="commandNotice" class="wide" href="#terminalPage" hidden><span id="commandNoticeText" role="status"></span><span aria-hidden="true">Open →</span></a>
+<section class="wide" data-page="overview analytics" id="summary"></section>
+<section class="card" data-page="overview analytics" id="activityPanel"><h2>Task activity · 7 days</h2><div id="trend"></div></section>
+<section data-page="overview analytics" class="card">
+  <h2>Usage windows <span class="hint">Account-wide</span></h2>
   <div id="usage" class="muted">no data</div>
 </section>
 
-<section class="card">
-  <h2>Incidents</h2>
+<section data-page="incidentsPage" class="card">
+  <h2>Incidents <span class="hint">System-wide</span></h2>
   <ul id="incidents"></ul>
 </section>
 
-<section class="card wide">
-  <h2>Test requests <span class="hint muted" id="requests-state">refreshed every 5 s</span></h2>
+<section data-page="testsPage" class="card wide">
+  <div id="testApprovals" hidden></div>
+  <h2>Test requests · system-wide <span class="hint muted" id="requests-state">updates automatically</span></h2>
   <div class="scroll"><table>
     <thead><tr><th>request</th><th>state</th><th>jobs (target · state)</th><th>snapshot</th><th>updated</th></tr></thead>
     <tbody id="test-requests" class="clickable"></tbody>
@@ -107,32 +174,95 @@
   <section id="request-detail"></section>
 </section>
 
-<section class="card wide">
-  <h2>Delegated tasks</h2>
+<section data-page="overview tasksPage" class="card wide delegations">
+  <h2>Delegations <span class="hint" id="counts"></span><input id="taskSearch" type="search" placeholder="Search tasks…" aria-label="Search tasks"></h2>
   <div class="scroll"><table>
-    <thead><tr><th>id</th><th>agent</th><th>status</th><th>time</th><th>task</th><th>error</th></tr></thead>
+    <thead><tr><th>Agent</th><th>Chat name</th><th>Project</th><th>Status</th></tr></thead>
     <tbody id="tasks" class="clickable"></tbody>
   </table></div>
-  <section id="details" class="job">
-    <h3>Task <code id="d-id"></code> <button id="d-close" title="Close">Close</button></h3>
-    <div class="meta" id="d-meta"></div>
-    <h4>Prompt</h4><pre id="d-desc"></pre>
+  <aside id="details" class="job" aria-labelledby="d-title">
+    <h3><span id="d-title"></span><button id="d-close">Close</button></h3>
+    <div id="d-meta"></div>
+    <details><summary>Model selection reason</summary><pre id="d-reason"></pre></details>
+    <details><summary>Task description</summary><pre id="d-desc"></pre></details>
+    <details><summary>Workspace and changes</summary><pre id="d-workspace"></pre></details>
     <h4>Progress log <span class="muted" id="d-logstate"></span></h4><pre id="log"></pre>
     <div id="d-out-wrap"><h4 id="d-out-label">Result</h4><pre id="d-out"></pre></div>
-  </section>
+    <div role="status" id="stop-feedback"></div>
+    <div class="actions"><button id="copy-log">Copy logs</button><button class="danger" id="stop-agent" hidden>Stop agent</button></div>
+  </aside>
+</section>
+<section data-page="analytics" class="card wide">
+  <h2>Model usage <select id="period" aria-label="Usage period"><option value="1">Today</option>
+    <option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></h2>
+  <div id="usage-totals"></div>
+  <small class="muted">By start date · standard credits and reference API costs · reported tokens only</small>
 </section>
 
-<section class="card wide">
+<section data-page="issuesPage" class="card wide">
   <h2>Issues</h2>
   <div id="issues" class="muted">no issues</div>
 </section>
+<section data-page="analytics" class="card wide"><h2>Agent performance</h2><div id="performance" class="scroll"></div></section>
+<section data-page="graphPage" id="graphPage" class="wide" hidden><div id="graphStatus"></div><!-- graph --></section>
+<section data-page="githubPage" id="githubPage" class="wide card" hidden><h2>GitHub <button id="reloadHub">Refresh</button></h2><div id="hubRows"></div></section>
+<section data-page="terminalPage" id="terminalPage" class="card wide" hidden><!-- terminal --></section>
+<section data-page="apiPage" id="apiPage" class="wide" hidden><!-- explorer --></section>
+<section data-page="commandsPage" id="commandsPage" class="card wide" hidden><h2>Slash commands</h2>
+<p class="muted">Ask for these in plain words in a Claude or Codex chat. The agent picks the matching command, so you do not type its name or a slash.</p>
+<h3>Tests</h3><p class="muted">Run long test suites in the background and get back only counts and failures.</p>
+<dl class="commands">
+<div><dt><code>list_tests</code></dt><dd>Shows the test commands you approved for a project.</dd><dd class="say">“Which tests can you run here?”</dd></div>
+<div><dt><code>start_tests</code></dt><dd>Runs an approved test on a copy of the current code. A new command needs your approval once.</dd><dd class="say">“Run the backend tests in the background.”</dd></div>
+<div><dt><code>get_test_result</code></dt><dd>Returns the counts and only the failing tests with their place in the code.</dd><dd class="say">“Did the tests pass?”</dd></div>
+</dl>
+<h3>Delegation</h3><p class="muted">Hand a separate piece of work to the other agent.</p>
+<dl class="commands">
+<div><dt><code>delegate_to_claude</code></dt><dd>Gives a task to Claude Code, by default on its own branch.</dd><dd class="say">“Let Claude review this change.”</dd></div>
+<div><dt><code>delegate_to_codex</code></dt><dd>Gives a task to Codex, by default on its own branch.</dd><dd class="say">“Ask Codex for a second opinion.”</dd></div>
+<div><dt><code>get_delegation_result</code></dt><dd>Collects the result of a delegated task.</dd><dd class="say">“Is the delegated task finished?”</dd></div>
+<div><dt><code>get_delegation_log</code></dt><dd>Shows what the delegated agent is doing now.</dd><dd class="say">“Show me what Codex is doing.”</dd></div>
+<div><dt><code>list_delegations</code></dt><dd>Lists recent delegated tasks and their status.</dd><dd class="say">“List the recent delegations.”</dd></div>
+</dl>
+<h3>Issues</h3><p class="muted">Longer work that Claude and Codex share over several rounds.</p>
+<dl class="commands">
+<div><dt><code>open_issue</code></dt><dd>Creates an issue and a separate worktree for each agent.</dd><dd class="say">“Open an A2A issue for this feature.”</dd></div>
+<div><dt><code>get_issue_status</code></dt><dd>Shows the rounds, participants, attempts and integration.</dd><dd class="say">“What is the state of this issue?”</dd></div>
+<div><dt><code>send_issue_message</code></dt><dd>Sends the next step to one participant.</dd><dd class="say">“Send this to Codex in the issue.”</dd></div>
+<div><dt><code>get_issue_attempt</code></dt><dd>Collects the result of one participant&#x27;s turn.</dd><dd class="say">“Has Codex answered in the issue?”</dd></div>
+<div><dt><code>propose_issue_change</code></dt><dd>Records a proposal for the current round.</dd><dd class="say">“Save this as a proposal.”</dd></div>
+<div><dt><code>decide_issue</code></dt><dd>Accepts, rejects or returns a proposal, or starts a new round.</dd><dd class="say">“Accept Codex's proposal.”</dd></div>
+<div><dt><code>integrate_issue</code></dt><dd>Merges an accepted change after its tests pass.</dd><dd class="say">“Integrate the accepted change.”</dd></div>
+<div><dt><code>resolve_issue_profile</code></dt><dd>Shows which model and effort a type of task would use.</dd><dd class="say">“Which model would handle this?”</dd></div>
+<div><dt><code>replace_issue_generation</code></dt><dd>Replaces a participant&#x27;s session and hands over its context.</dd><dd class="say">“Start a fresh Codex session in this issue.”</dd></div>
+<div><dt><code>abandon_issue_message</code></dt><dd>Closes an attempt that is confirmed as stopped.</dd><dd class="say">“Close the stuck attempt.”</dd></div>
+</dl>
+<h3>Computer and updates</h3><p class="muted">Commands limited by your own rules, and updates of A2A Link.</p>
+<dl class="commands">
+<div><dt><code>ask_user_to_run</code></dt><dd>Asks you to approve a command on the Terminal page. You type logins, passwords and tokens there yourself.</dd><dd class="say">“Sign me in to GitHub.”</dd></div>
+<div><dt><code>get_user_command_result</code></dt><dd>Tells the agent whether that command finished. What you typed stays hidden.</dd><dd class="say">“Did the sign-in work?”</dd></div>
+<div><dt><code>describe_terminal_policy</code></dt><dd>Shows which commands and folders your policy allows.</dd><dd class="say">“What are you allowed to run?”</dd></div>
+<div><dt><code>run_command</code></dt><dd>Runs a command allowed by your policy. Some need your approval.</dd><dd class="say">“Run git status through A2A Link.”</dd></div>
+<div><dt><code>update_a2a_link</code></dt><dd>Installs the latest official version from GitHub.</dd><dd class="say">“Update A2A Link.”</dd></div>
+</dl>
+<h3>Terminal</h3><p class="muted">Type these yourself in PowerShell, in the A2A Link folder.</p>
+<dl class="commands terminal">
+<div><dt><code>.venv\Scripts\a2a-link start</code></dt><dd>Starts A2A Link in the background and prints its address.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link status</code></dt><dd>Lists all tasks.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link add-task</code></dt><dd>Adds a task to the queue.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link issues</code></dt><dd>Lists tasks that need you, and incidents.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link approve-test</code></dt><dd>Shows tests waiting for approval, or approves one by its ID.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link stop</code></dt><dd>Ends the A2A Link process, also when it hangs. Says “not found” when it is not running.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link update</code></dt><dd>Installs the latest official version from GitHub.</dd></div>
+</dl></section>
+<section data-page="healthPage" class="card wide" hidden><h2>System diagnostics</h2><div id="health"></div></section>
 </main>
 
 <script>
   // Everything shown here comes from the API and is untrusted: interpolate only through esc().
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const $ = id => document.getElementById(id);
-  const when = t => { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleString(); };
+  const when = t => { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleString("en-US"); };
   let tasks = [], selected = null, logTimer = null;
 
   // --- delegated tasks (v1) --------------------------------------------------------
@@ -145,55 +275,166 @@
   function duration(t) {
     const start = Date.parse(t.created_at);
     if (isNaN(start)) return "";
-    const end = t.status === "in_progress" ? Date.now() : Date.parse(t.updated_at);
-    return fmt((end - start) / 1000) + (t.status === "in_progress" ? " ⏱" : "");
+    const end = runningTask(t) ? Date.now() : Date.parse(t.updated_at);
+    return fmt((end - start) / 1000) + (runningTask(t) ? " ⏱" : "");
   }
 
+  const runningTask = t => ["in_progress", "stopping"].includes(t.status);
+  const titleOf = t => t.title || (t.description || "").trim().slice(0, 80) || "Untitled";
+  const agentName = a => ({codex:"Codex", claude:"Claude"})[a] || a || "—";
+  const statusOf = t => ({in_progress:"Running", done:"Completed", failed:"Failed",
+    cancelled:"Stopped", stopping:"Stopping", needs_human:"Needs attention", pending:t.error?"Failed":"Pending"})[t.status] || t.status;
+  const amount = (cost, unit) => cost == null ? "—" : cost.toLocaleString(undefined,{maximumFractionDigits:8})+" "+(unit||"");
+  const count = n => n == null ? "—" : n.toLocaleString("en-US");
+
+  function renderTotals() {
+    const start = new Date();
+    start.setHours(0,0,0,0);
+    start.setDate(start.getDate() - Number($("period").value || 1) + 1);
+    const groups = new Map();
+    for (const t of tasks) {
+      if (!t.tokens || Date.parse(t.created_at) < start.getTime()) continue;
+      const model = t.confirmed_model || t.model || "Unknown";
+      const key = model + "|" + t.unit;
+      const row = groups.get(key) || {model, unit:t.unit, tokens:0, cost:0, missing:false, unconfirmed:false};
+      const u = t.tokens;
+      row.tokens += u.input + u.output + (u.write||0) + (u.write_1h||0);
+      row.cost += t.observed_cost || 0;
+      row.missing ||= t.observed_cost == null;
+      row.unconfirmed ||= !t.confirmed_model;
+      groups.set(key,row);
+    }
+    $("usage-totals").innerHTML = [...groups.values()].map(r =>
+      `<div>${esc(r.model)}${r.unconfirmed?" (requested)":""}<strong>${count(r.tokens)} tokens</strong>${esc(r.missing?"Cost unavailable":amount(r.cost,r.unit))}</div>`
+    ).join("") || '<span class="muted">No token data for this period</span>';
+  }
+  $("period").onchange = renderTotals;
+  let lastTaskRows = null;
   function renderTasks() {
-    $("tasks").innerHTML = [...tasks].reverse().map(t =>
-      `<tr data-id="${esc(t.id)}" class="${t.id === selected ? "sel" : ""}">` +
-      `<td><code>${esc(t.id)}</code></td><td>${esc(t.agent)}</td><td class="st ${esc(t.status)}">${esc(t.status)}</td>` +
-      `<td class="time">${esc(duration(t))}</td><td class="desc" title="${esc(t.description)}">${esc(t.description)}</td>` +
-      `<td>${esc((t.error || "").split("\n")[0].slice(0, 120))}</td></tr>`).join("") ||
-      '<tr><td colspan="6" class="nc">no delegated tasks</td></tr>';
+    const term = ($("taskSearch")?.value || "").trim().toLowerCase();
+    const rows = tasks.filter(t=>!term || [t.id,t.agent,t.title,t.description,t.project].join(" ").toLowerCase().includes(term)).reverse().sort((a,b) => Number(runningTask(b))-Number(runningTask(a)));
+    $("counts").textContent = rows.filter(runningTask).length+" running · "+rows.length+" total";
+    const html = rows.map(t =>
+      `<tr tabindex="0" data-id="${esc(t.id)}" class="${t.id===selected?"sel":""}">` +
+      `<td><span class="who-dot ${esc(t.agent)}"></span>${esc(agentName(t.agent))}</td>` +
+      `<td class="name">${esc(titleOf(t))}</td><td>${esc(t.project || "Unassigned")}</td><td class="st ${esc(t.status)}">${esc(statusOf(t))}</td></tr>`
+    ).join("") || '<tr><td colspan="4" class="nc">No delegations yet</td></tr>';
+    if (lastTaskRows !== html) {
+      $("tasks").innerHTML = html;
+      lastTaskRows = html;
+    }
+    renderTotals();
   }
 
-  $("tasks").addEventListener("click", e => {
+  $("taskSearch").oninput = renderTasks;
+  function selectTask(e) {
     const row = e.target.closest("tr[data-id]");
     if (row) openTask(row.dataset.id);
+  }
+  $("tasks").addEventListener("click", selectTask);
+  $("tasks").addEventListener("keydown", e => {
+    if (e.key==="Enter" || e.key===" ") { e.preventDefault(); selectTask(e); }
   });
-  $("d-close").onclick = () => { selected = null; clearInterval(logTimer); logTimer = null; $("details").style.display = "none"; renderTasks(); };
+  function closeTask() {
+    const previous = selected;
+    selected = null;
+    clearInterval(logTimer);
+    logTimer = null;
+    $("details").style.display = "none";
+    renderTasks();
+    [...$("tasks").querySelectorAll("tr")].find(r=>r.dataset.id===previous)?.focus();
+  }
+  $("d-close").onclick = closeTask;
+  document.addEventListener("keydown", e => { if (selected && e.key==="Escape") closeTask(); });
+  $("copy-log").onclick = () => {
+    $("copy-log").dataset.copy = $("log").textContent;
+    copyHandleValue($("copy-log"));
+  };
+  $("stop-agent").onclick = async () => {
+    const id = selected;
+    const reason = window.prompt("Stop this agent and its child processes? Enter an optional reason. Changes will be kept.", "");
+    if (reason === null || !id) return;
+    $("stop-agent").disabled = true;
+    try {
+      const r = await fetch(`/tasks/${encodeURIComponent(id)}/cancel`, {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({reason})
+      });
+      if (!r.ok) throw new Error((await r.json()).detail || r.status);
+      if (id===selected) await refreshDetails();
+    } catch (err) {
+      if (id===selected) {
+        $("stop-feedback").textContent = "Stop failed: "+err;
+        $("stop-agent").disabled = false;
+      }
+    }
+  };
 
+  const fields = pairs => '<dl class="kv">'+pairs.map(([label,value]) =>
+    `<dt>${esc(label)}</dt><dd>${esc(value ?? "—")}</dd>`).join("")+'</dl>';
+  let refreshVersion = 0;
   async function refreshDetails() {
     if (!selected) return;
-    const id = selected;
+    const id = selected, version = ++refreshVersion;
     try {
-      const t = await (await fetch(`/tasks/${encodeURIComponent(id)}`)).json();
-      if (id !== selected) return;
-      $("d-id").textContent = id;
-      $("d-meta").innerHTML = `agent <b>${esc(t.agent)}</b> · status <span class="st ${esc(t.status)}">${esc(t.status)}</span>` +
-        ` · time ${esc(duration(t))} · created ${esc(when(t.created_at))}`;
+      const response = await fetch(`/tasks/${encodeURIComponent(id)}`);
+      if (!response.ok) throw new Error(response.status);
+      const t = await response.json();
+      if (id!==selected || version!==refreshVersion) return;
+      $("d-title").textContent = titleOf(t);
+      const u = t.tokens || {};
+      $("d-meta").innerHTML = fields([
+        ["Agent",agentName(t.agent)],["Status",statusOf(t)],["Orchestrator",t.orchestrator],
+        ["Profile",t.profile],["Requested model",t.model],["Requested effort",t.effort],
+        ["Confirmed model",t.confirmed_model || "Not confirmed"],["Confirmed effort",t.confirmed_effort || "Not confirmed"]
+      ]) + "<h4>Token usage</h4>" + fields([
+        ["Input", count(u.input)],["Of which cached",count(u.cached)],
+        ["Cache writes",u.write==null?"—":count(u.write+(u.write_1h||0))],
+        ["Output",count(u.output)],["Of which reasoning",count(u.reasoning)],
+        ["Estimated cost",amount(t.estimated_cost,t.unit)],["Observed usage cost",amount(t.observed_cost,t.unit)]
+      ]) + "<h4>Session</h4>" + fields([
+        ["Chat ID",t.session_id],["Delegation ID",id],["Started",when(t.created_at)],
+        ["Project",t.project || "Unassigned"],["Agent messages",t.message_count],["Tool calls",t.tool_count],
+        ["Duration",duration(t)],["Finished",runningTask(t)?null:when(t.updated_at)],
+        ["Directory",t.workspace?.cwd],["Branch",t.workspace?.branch]
+      ]);
+      $("d-reason").textContent = (t.selection_reason || "Unavailable") + (t.estimate ?
+        `\nEstimated input ${count(t.estimate.input)}, output ${count(t.estimate.output)} including ${count(t.estimate.reasoning)} reasoning. Historical samples: ${t.sample_count}.` : "");
       $("d-desc").textContent = t.description || "";
-      const out = t.status === "done" ? t.result : t.error;
+      $("d-workspace").textContent = t.workspace ? JSON.stringify(t.workspace,null,2) : "Unavailable";
+      const stopped = t.status==="cancelled";
+      const out = stopped ? [t.reason || "Stopped by user", t.error].filter(Boolean).join("\n") : t.status==="done" ? t.result : t.error;
       $("d-out-wrap").style.display = out ? "" : "none";
-      $("d-out-label").textContent = t.status === "done" ? "Result" : "Error";
+      $("d-out-label").textContent = stopped ? "Stop reason" : t.status==="done" ? "Result" : "Error";
       $("d-out").textContent = out || "";
+      $("stop-agent").hidden = !runningTask(t) || !t.profile;
+      $("stop-agent").disabled = t.status==="stopping";
+      $("stop-agent").textContent = t.status==="stopping" ? "Stopping…" : "Stop agent";
+      $("stop-feedback").textContent = t.status==="stopping" && Date.now()-Date.parse(t.updated_at)>15000 ?
+        "Waiting for the worker. Termination has not been confirmed." : "";
       const r = await fetch(`/tasks/${encodeURIComponent(id)}/log?lines=400`);
-      const log = $("log");
-      const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
-      log.textContent = r.ok ? await r.text() : "(no log: the task was not delegated through the MCP server, or its log was deleted)";
-      if (atBottom) log.scrollTop = log.scrollHeight;
-      $("d-logstate").textContent = t.status === "in_progress" ? "— live, refreshed every 2 s" : "";
-      if (t.status !== "in_progress") { clearInterval(logTimer); logTimer = null; }
+      const text = r.ok ? await r.text() : "No log available";
+      if (id!==selected || version!==refreshVersion) return;
+      const log = $("log"), top = log.scrollTop;
+      const follow = log.scrollHeight-top-log.clientHeight < 30;
+      if (log.textContent!==text) log.textContent = text;
+      log.scrollTop = follow ? log.scrollHeight : top;
+      $("d-logstate").textContent = runningTask(t) ? "— live, refreshed every 2 s" : "";
+      if (!runningTask(t)) { clearInterval(logTimer); logTimer = null; }
     } catch (err) {
-      $("d-logstate").textContent = "— refresh failed: " + err;
+      if (id===selected) $("d-logstate").textContent = "— refresh failed: "+err;
     }
   }
 
   function openTask(id) {
     selected = id;
     $("details").style.display = "block";
-    $("log").textContent = "";
+    $("details").scrollTop = 0;
+    $("d-close").focus();
+    for (const key of ["d-meta","d-desc","d-reason","d-workspace","d-out","log","stop-feedback"]) $(key).textContent = "";
+    $("d-title").textContent = "Loading…";
+    $("d-out-wrap").style.display = "none";
+    $("d-logstate").textContent = "";
+    $("stop-agent").hidden = true;
     renderTasks();
     clearInterval(logTimer);
     refreshDetails();
@@ -306,7 +547,7 @@
   const TERMINAL = new Set(["succeeded", "failed", "cancelled", "lost"]);
   const RESOURCE_KEYS = ["parallelism", "parallelism_args", "memory_limit_mb", "timeout_s"];
   const LOG_CHUNK = 65536, LOG_VIEW_MAX = 1048576;  // read 64 KiB per call, show at most 1 MiB
-  let requests = [], selectedRequest = null, requestsError = null;
+  let requests = [], selectedRequest = null, requestsError = null, requestsRev = "";
   const openLogs = new Set(), logCache = {};
 
   const badge = s => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
@@ -454,16 +695,46 @@
     }
   }
 
+  let approvalsShown = "";
+  function renderApprovals(rows) {
+    const key = JSON.stringify(rows);
+    if (key === approvalsShown) return;
+    approvalsShown = key;
+    $("testApprovals").hidden = !rows.length;
+    $("testApprovals").innerHTML = rows.length ? "<h2>Waiting for your approval</h2>" +
+      '<p class="muted">An agent wants to add these tests. Once approved, agents can run the exact command without asking again.</p>' +
+      rows.map(t => `<article class="ask" data-state="waiting"><div class="head"><strong>${esc(t.project)} · ${esc(t.name)}</strong>` +
+        `<span>Time limit ${esc(t.timeout_s)} s</span></div><code>${esc(t.command.map(a => /^[\w@%+=:,.\/\\-]+$/.test(a) ? a : JSON.stringify(a)).join(" "))}</code>` +
+        `<small>Folder: ${esc(t.directory || "project root")}</small><div class="row"><button class="go" data-approval="${esc(t.id)}" data-do="approve">Approve</button>` +
+        `<button data-approval="${esc(t.id)}" data-do="reject">Reject</button></div><p class="bad" role="alert" hidden></p></article>`).join("") : "";
+    const link = document.querySelector('#rail a[href="#testsPage"]');
+    if (link) { if (rows.length) link.dataset.count = rows.length; else delete link.dataset.count; }
+  }
+  $("testApprovals").addEventListener("click", async e => {
+    const b = e.target.closest("[data-approval]");
+    if (!b) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/test-approvals/${encodeURIComponent(b.dataset.approval)}/${b.dataset.do}`, {method: "POST"});
+      if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+    } catch (err) {
+      const note = b.closest("article").querySelector("[role=alert]");
+      note.textContent = `Could not save your decision: ${err.message}`;
+      note.hidden = false;
+      b.disabled = false;
+    }
+  });
+
   async function refreshRequests() {
     try {
       const r = await fetch("/test-requests?limit=50");
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       requests = (await r.json()).requests || [];
       requestsError = null;
-      $("requests-state").textContent = `refreshed every 5 s · last ${new Date().toLocaleTimeString()}`;
+      $("requests-state").textContent = `updates automatically · last update ${new Date().toLocaleTimeString("en-US")}`;
     } catch (err) {
       requestsError = err.message;
-      $("requests-state").textContent = `refreshed every 5 s · last attempt failed: ${err.message}`;
+      $("requests-state").textContent = `update failed, retrying: ${err.message}`;
     }
     renderRequests();
     showRequestDetail();
@@ -497,31 +768,85 @@
 
   // --- live stream (tasks, usage, issues, incidents) -----------------------------------
   const es = new EventSource("/events");
-  es.onerror = () => { $("conn").className = "down"; $("conn").textContent = "event stream disconnected, retrying"; };
+  let running = 0, stopped = false;
+  es.onerror = () => {
+    $("conn").disabled = true; $("conn").title = "";
+    $("conn").className = "down";
+    $("conn").textContent = stopped ? "stopped" : "event stream disconnected, retrying";
+  };
+  $("conn").onclick = () => {
+    $("stopRunning").hidden = !running;
+    $("stopRunning").textContent = `${running} ${running === 1 ? "task is" : "tasks are"} still running. The result may not be saved.`;
+    $("stopError").hidden = true;
+    $("stopConfirm").disabled = false;
+    $("stopDialog").showModal();
+  };
+  $("stopCancel").onclick = () => $("stopDialog").close();
+  $("stopConfirm").onclick = async () => {
+    $("stopConfirm").disabled = true;
+    try {
+      const r = await fetch("/shutdown", {method: "POST"});
+      if (r.status === 404) throw new Error("this server started before the last update. Run Stop-A2A.ps1 once, then start it again.");
+      if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+      stopped = true;
+      $("conn").disabled = true; $("conn").title = "";
+      $("conn").className = "down"; $("conn").textContent = "stopping…";
+      $("stopDialog").close();
+    } catch (err) {
+      // fetch reports an unreachable server as a TypeError
+      $("stopError").textContent = err instanceof TypeError ? "A2A Link not found. It is not running."
+        : `Could not stop A2A Link: ${err.message}`;
+      $("stopError").hidden = false;
+      $("stopConfirm").disabled = false;
+    }
+  };
+  es.onopen = () => { stopped = false; };  // it was started again
   es.onmessage = ev => {
     const d = JSON.parse(ev.data);
+    if (stopped) return;
     $("conn").className = "live"; $("conn").textContent = "live";
-    tasks = d.tasks;
+    $("conn").disabled = false; $("conn").title = "Stop A2A Link";
+    running = d.tasks.filter(runningTask).length + (d.user_commands || []).filter(c => c.state === "running").length;
+    window.consoleSnapshot?.(d);
+    window.terminalSnapshot?.(d.user_commands);
+    renderApprovals(d.waiting_tests || []);
+    // The stream reports when the test-request list changed; fetch it only then.
+    if (requestsRev !== d.test_requests_rev || requestsError) {
+      requestsRev = d.test_requests_rev;
+      refreshRequests();
+    }
+    tasks = window.visibleTasks ? window.visibleTasks(d.tasks) : d.tasks;
     renderTasks();
-    renderIssues(d.issues || []);
-    $("usage").innerHTML = d.usage.length ? d.usage.map(u => {
-      const pct = Math.min(100, Number(u.pct_used));
-      const reset = u.resets_at ? new Date(u.resets_at * 1000) : null;
-      const resetTxt = reset ? ` · resets ${reset.toLocaleString([], {weekday: u.window === "5h" ? undefined : "short", hour: "2-digit", minute: "2-digit"})}` : "";
-      return `<div class="usage-row"><span class="who">${esc(u.agent)}</span>` +
-        ` <span class="bar ${pct >= 90 ? "hot" : ""}"><span style="width:${esc(pct)}%"></span></span>` +
-        ` ${esc(pct)}% <span class="muted">${esc(resetTxt)}</span></div>`;
-    }).join("") : `<span class="muted">no data</span>`;
+    renderIssues(window.visibleIssues ? window.visibleIssues(d.issues || []) : d.issues || []);
+    $("usage").innerHTML = usageHtml(d.usage);
     $("incidents").innerHTML = d.incidents.map(i =>
       `<li><span class="muted">${esc(i.created_at)}</span> [${esc(i.agent)}] <b>${esc(i.kind)}</b>: ${esc(i.detail)}</li>`).join("") ||
       '<li class="nc">no incidents</li>';
-    if (selected && !logTimer) refreshDetails();
-  };
-  setInterval(renderTasks, 1000);  // keep running timers ticking between SSE updates
-  refreshRequests();
-  setInterval(refreshRequests, 5000);
 
-  window.A2ADashboard = {refreshRequests, renderRequestDetail, renderIssue, canCancel, loadJobLog};
+  };
+
+  function usageHtml(rows) {
+    const weekly = u => u.window === "7d" || u.window?.startsWith("7 ");
+    const ago = t => {
+      const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60));
+      return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+    };
+    const names = [...new Set(["claude", "codex", ...rows.map(u => u.agent.split(" (")[0])])];
+    return names.map(name => {
+      const own = rows.filter(u => u.agent.split(" (")[0] === name);
+      return `<div class="usage-agent"><b>${esc(name)}</b>` + [["5 hours", own.find(u => !weekly(u))], ["Weekly", own.find(weekly)]].map(([label, u]) => {
+        if (!u) return `<div class="usage-row"><span>${label}</span><span class="bar"></span><span class="num">—</span><span class="when">no reading yet</span></div>`;
+        const pct = Math.min(100, Number(u.pct_used));
+        const reset = u.resets_at && new Date(u.resets_at * 1000).toLocaleString("en-US", {weekday: weekly(u) ? "short" : undefined, hour: "2-digit", minute: "2-digit"});
+        const when = u.expired ? "window reset, no newer reading" : [reset && `resets ${reset}`, u.updated_at ? `read ${ago(u.updated_at)}` : ""].filter(Boolean).join(" · ");
+        return `<div class="usage-row"><span>${label}</span><span class="bar ${pct >= 90 ? "hot" : ""}"><span style="width:${esc(pct)}%"></span></span>` +
+          `<span class="num">${u.expired ? "—" : esc(pct) + "%"}</span><span class="when">${esc(when)}</span></div>`;
+      }).join("") + "</div>";
+    }).join("");
+  }
+
+  window.A2ADashboard = {refreshRequests, renderRequestDetail, renderIssue, canCancel, loadJobLog, renderApprovals};
 </script>
+<!-- console -->
 </body>
 </html>

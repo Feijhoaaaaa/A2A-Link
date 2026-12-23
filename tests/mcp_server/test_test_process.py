@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -197,3 +198,17 @@ def test_windows_enforced_cap_reports_configuration_not_peak_usage(tmp_path):
         if not process.closed:
             process.terminate_and_prove(grace_s=0, kill_timeout_s=5)
             process.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_an_ended_child_that_was_not_reaped_does_not_keep_its_group_active():
+    from mcp_server.supervisor import process_group_empty, process_identity
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE, start_new_session=True)
+    identity = process_identity(child.pid, str(child.pid))
+    assert not process_group_empty(identity)
+    child.stdin.close()
+    deadline = time.monotonic() + 10
+    while not process_group_empty(identity) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert process_group_empty(identity) and child.returncode is None
+    assert child.wait(5) == 1  # the exit code is still there for its owner

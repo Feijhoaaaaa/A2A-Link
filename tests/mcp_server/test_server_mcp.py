@@ -159,3 +159,15 @@ def test_confirmation_schema_has_only_spec_top_level_keys():
     schema = render_elicitation_schema(ConfirmCommand)
     assert set(schema) <= {"$schema", "type", "properties", "required"}
     assert schema["properties"]["approve"]["type"] == "boolean"
+
+
+def test_a_banned_argument_cannot_be_requested_from_the_user(tmp_path, monkeypatch):
+    import mcp_server.server as server_module
+    (tmp_path / "work").mkdir()
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"allowed_roots": [str(tmp_path / "work")], "commands": {
+        "git": {"default": "confirm", "deny_args": ["-c", "--exec-path"]}}}), encoding="utf-8")
+    monkeypatch.setenv("A2A_LINK_POLICY", str(policy))
+    for argv in (["git", "-c", "x.y=z", "status"], ["git", "--exec-path=/x", "status"]):
+        assert server_module.ask_user_to_run(argv, str(tmp_path), "r")["status"] == "refused"
+    assert server_module._policy_refusal(["git", "status"]) is None

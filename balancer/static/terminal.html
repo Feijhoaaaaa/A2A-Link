@@ -1,0 +1,127 @@
+<style>
+#terminalPage h2{font:600 16px "Segoe UI",Arial;color:#fff;letter-spacing:0;text-transform:none;margin:0 0 6px}
+#terminalPage p{margin:0;line-height:1.5}
+#commandList{display:grid;gap:12px;margin-top:18px}
+.ask{border:1px solid var(--line);border-radius:7px;padding:16px;min-width:0;background:#0a0a0a}
+.ask[data-state=waiting]{border-color:#d4ff0080}
+.ask .head{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;justify-content:space-between;margin-bottom:10px}
+.ask .head strong{font-weight:600;overflow-wrap:anywhere}
+.ask .head span{color:var(--muted);font:12px var(--mono)}
+.ask code{display:block;font:14px/1.5 var(--mono);color:var(--accent);white-space:pre-wrap;overflow-wrap:anywhere}
+.ask small{display:block;margin-top:6px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+.ask .row,#typeForm .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+.ask button,#typeForm button{padding:9px 14px;border-radius:6px}
+.ask button.go,#typeForm button.go{background:var(--accent);border-color:var(--accent);color:#000;font-weight:600}
+.ask pre{margin:14px 0 0;padding:14px;background:#000;border:1px solid var(--line);border-radius:6px;font:13px/1.45 var(--mono);color:#e6e6e6;overflow:auto;max-height:420px;white-space:pre}
+#typeForm{margin-top:12px}
+#typeForm input[type=text],#typeForm input[type=password]{flex:1 1 220px;min-width:0;padding:10px 12px;border-radius:6px;border:1px solid #393939;background:#080808;color:#fff;font:14px var(--mono)}
+#typeForm label{display:flex;align-items:center;gap:7px;color:#ccc}
+#terminalPage :focus-visible,#commandNotice:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#typeError{color:var(--bad)}
+#commandNotice{display:flex;justify-content:space-between;gap:12px;padding:13px 16px;border:1px solid #d4ff0066;border-radius:7px;background:#d4ff0012;color:var(--accent);text-decoration:none}
+#rail a[data-count]::after{content:attr(data-count);margin-left:auto;min-width:20px;padding:1px 6px;border-radius:10px;background:var(--accent);color:#000;font:600 12px/18px var(--mono);text-align:center}
+</style>
+<h2>Terminal</h2>
+<p class="muted">Agents ask here for commands they cannot run themselves. Nothing runs until you approve it. What you type goes only to the program: it is not saved, and the agent does not see it.</p>
+<div id="commandList"></div>
+<form id="typeForm" autocomplete="off" hidden>
+ <div class="row"><input id="typeText" type="password" aria-label="Type for the program" placeholder="Type for the program" autocomplete="new-password" spellcheck="false">
+ <button class="go">Send</button></div>
+ <div class="row"><label><input id="typeHidden" type="checkbox" checked> Hide what I type</label>
+ <button type="button" data-key="up" aria-label="Arrow up">↑</button><button type="button" data-key="down" aria-label="Arrow down">↓</button><button type="button" data-key="space">Space</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="escape">Esc</button></div>
+ <p id="typeError" role="alert" hidden></p>
+</form>
+<script>
+(()=>{
+const $=id=>document.getElementById(id); // this runs before the main dashboard script
+const list=$("commandList"),form=$("typeForm"),link=document.querySelector('#rail a[href="#terminalPage"]');
+const labels={waiting:"Waiting for you",running:"Running",succeeded:"Finished",failed:"Failed",stopped:"Stopped by you",rejected:"Rejected by you",expired:"Expired"};
+const screens={},hidden=new Set(); // hidden: requests whose output the user keeps from the agent
+let commands=[],shown="",openId=null,polling=false;
+const quote=arg=>/^[\w@%+=:,.\/\\-]+$/.test(arg)?arg:JSON.stringify(arg);
+async function send(id,action,body){
+ const r=await fetch("/user-commands/"+id+"/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});
+ if(!r.ok)throw Error((await r.json()).detail||"HTTP "+r.status);
+ return r.status===204?null:r.json();
+}
+function card(c){
+ const buttons=c.state==="waiting"?'<button class="go" data-do="approve">Run</button><button data-do="reject">Reject</button>':
+  c.state==="running"?'<button class="danger" data-do="stop">Stop command</button>':
+  ["succeeded","failed","stopped"].includes(c.state)&&openId!==c.id?'<button data-do="show">Show output</button>':"";
+ const code=c.exit_code!==null&&c.state!=="stopped"?" · exit code "+c.exit_code:"";
+ return '<article class="ask" data-id="'+esc(c.id)+'" data-state="'+esc(c.state)+'"><div class="head"><strong>'+esc(c.reason)+'</strong><span>'+esc(labels[c.state]+code)+'</span></div><code>'+esc(c.argv.map(quote).join(" "))+'</code><small>Program: '+esc(c.program)+'</small><small>Folder: '+esc(c.cwd)+(c.agent?' · asked by '+esc(c.agent):"")+'</small>'+'<small>'+(c.private?'The agent will see only the exit code, not the output.':c.state==="waiting"?'<label><input type="checkbox" data-hide'+(hidden.has(c.id)?" checked":"")+'> Hide the output from the agent.</label> Otherwise the agent sees the output, unless you type something.':'The agent can see the output, unless you typed something.')+'</small>'+(c.error?'<p class="bad">'+esc(c.error)+'</p>':"")+(openId===c.id&&c.state!=="waiting"?'<pre tabindex="0" aria-label="Program output"></pre>':"")+(buttons?'<div class="row">'+buttons+'</div>':"")+'</article>';
+}
+function paint(id){
+ const pre=list.querySelector('[data-id="'+id+'"] pre'),text=screens[id]||"";
+ if(!pre||pre.textContent===text)return;
+ const end=pre.scrollHeight-pre.scrollTop-pre.clientHeight<30;
+ pre.textContent=text;
+ if(end)pre.scrollTop=pre.scrollHeight;
+}
+function render(){
+ const key=JSON.stringify([commands,openId]);
+ if(key===shown)return;
+ shown=key;
+ const typing=document.activeElement===$("typeText");
+ $("terminalPage").append(form);
+ list.innerHTML=commands.map(card).join("")||'<p class="muted">No commands yet.</p>';
+ const active=commands.find(c=>c.id===openId&&c.state==="running");
+ form.hidden=!active;
+ if(active){list.querySelector('[data-id="'+openId+'"] pre').after(form);if(typing)$("typeText").focus()}
+ else $("typeText").value="";
+ if(openId)paint(openId);
+ const waiting=commands.filter(c=>c.state==="waiting").length;
+ if(waiting)link.dataset.count=waiting;else delete link.dataset.count;
+ $("commandNotice").hidden=!waiting;
+ $("commandNoticeText").textContent=waiting===1?"An agent asks you to run a command":waiting+" commands wait for you";
+}
+function update(c){commands=commands.map(old=>old.id===c.id?{...old,...c}:old);render()}
+async function look(){
+ if(polling||!openId)return;
+ polling=true;
+ try{
+  for(;;){
+   const id=openId,r=await fetch("/user-commands/"+id+"/screen",{cache:"no-store"});
+   if(!r.ok)break;
+   const {screen,...c}=await r.json();
+   screens[id]=screen;update(c);paint(id);
+   if(openId===id&&c.state!=="running")break;
+   await new Promise(done=>setTimeout(done,document.hidden?2000:400));
+  }
+ }catch{}finally{polling=false}
+}
+function open(id){openId=id;render();look()}
+window.terminalSnapshot=rows=>{
+ commands=rows||[];
+ const running=commands.find(c=>c.state==="running");
+ if(running&&!openId)openId=running.id;
+ if(openId&&!commands.some(c=>c.id===openId))openId=null;
+ render();
+ if(commands.some(c=>c.id===openId&&(c.state==="running"||!(openId in screens))))look();
+};
+list.addEventListener("click",async e=>{
+ const button=e.target.closest("[data-do]");
+ if(!button)return;
+ const id=button.closest("[data-id]").dataset.id,action=button.dataset.do;
+ if(action==="show")return open(id);
+ button.disabled=true;
+ try{
+  update(await send(id,action,action==="approve"?{private:hidden.has(id)}:undefined));
+  if(action==="approve"){open(id);$("typeText").focus()}
+ }catch(err){button.disabled=false;button.closest(".row").insertAdjacentHTML("beforeend",'<span class="bad" role="alert">'+esc(err.message)+'</span>')}
+});
+list.addEventListener("change",e=>{
+ if(!e.target.matches("[data-hide]"))return;
+ const id=e.target.closest("[data-id]").dataset.id;
+ if(e.target.checked)hidden.add(id);else hidden.delete(id);
+});
+async function type(body){
+ $("typeError").hidden=true;
+ try{await send(openId,"input",body)}
+ catch(err){$("typeError").textContent=err.message;$("typeError").hidden=false}
+}
+form.addEventListener("submit",e=>{e.preventDefault();const text=$("typeText").value;$("typeText").value="";type({text,key:"enter"})});
+form.addEventListener("click",e=>{const key=e.target.dataset.key;if(key)type({key})});
+$("typeHidden").addEventListener("change",e=>{$("typeText").type=e.target.checked?"password":"text";$("typeText").focus()});
+})();
+</script>

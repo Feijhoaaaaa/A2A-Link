@@ -62,18 +62,19 @@ def _last_rate_limits(path: Path) -> dict | None:
     return None
 
 
-def _window(name: str, data: dict | None, now: float) -> dict | None:
+def _window(name: str, data: dict | None, now: float, updated_at: float | None = None) -> dict | None:
     if not isinstance(data, dict) or data.get("used_percent") is None:
         return None
     minutes = int(data.get("window_minutes") or 0)
     resets_at = float(data.get("resets_at") or 0)
     pct = float(data["used_percent"])
-    if resets_at and resets_at < now:
+    expired = bool(resets_at and resets_at < now)
+    if expired:
         pct = 0.0  # the window already rolled over since Codex last reported
     label = "5h" if minutes == 300 else ("7 dni" if minutes == 10080 else f"{minutes} min")
     return {"agent": "codex" if minutes == 300 else f"codex ({label})", "window": label,
             "pct_used": round(min(100.0, max(0.0, pct)), 1), "resets_at": resets_at or None,
-            "window_minutes": minutes, "source": name}
+            "window_minutes": minutes, "source": name, "updated_at": updated_at, "expired": expired}
 
 
 def codex_windows(max_age_s: float = 5.0) -> list[dict]:
@@ -86,7 +87,7 @@ def codex_windows(max_age_s: float = 5.0) -> list[dict]:
         limits = _last_rate_limits(path)
         if limits:
             for name in ("primary", "secondary"):
-                w = _window(name, limits.get(name), now)
+                w = _window(name, limits.get(name), now, path.stat().st_mtime)
                 if w:
                     windows.append(w)
             break

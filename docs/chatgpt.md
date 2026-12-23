@@ -25,7 +25,7 @@ ChatGPT -> OpenAI tunnel endpoint <- (outbound HTTPS) tunnel-client -> stdio -> 
 
 ## Before you start
 
-1. A2A-Link 2.3.0 installed, with the balancer restarted after the update.
+1. A2A-Link 2.3.0 or newer installed, with the balancer restarted after the update.
 2. A `tunnel_id` from [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels). Creating a tunnel needs the Tunnels **Read** and **Manage** permissions; running the client and selecting the tunnel need **Read** and **Use**. Associate the tunnel with the ChatGPT workspace you will use.
 3. A runtime API key for `tunnel-client`. Keep it in the environment or a secret store, never in this repository or in `chatgpt.json`.
 4. The [latest `tunnel-client`](https://github.com/openai/tunnel-client/releases/latest) for your system.

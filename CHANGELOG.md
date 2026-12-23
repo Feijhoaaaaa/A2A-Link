@@ -1,5 +1,49 @@
 # Changelog
 
+## 2.4.0 — 2026-12-23
+
+### Added
+
+- `a2a-link start` runs the server in the background and prints its address. `a2a-link stop` ends it, also when it hangs. The dashboard has a stop control too.
+- Background tests from any agent chat: `list_tests`, `start_tests` and `get_test_result`. You approve each test command once, in the chat, on the **Test jobs** page or in a terminal. A local runner starts on demand, and results hold only counts and failures.
+- **Terminal** page and the `ask_user_to_run` tool for commands only you can run, such as interactive sign-ins. Typed text goes straight to the program and is never stored or returned to the agent.
+- Dashboard console with a project picker, Git Graph, GitHub summary, analytics, API explorer and a command reference, also on small screens.
+- Five-hour and weekly usage windows for Claude and Codex, with the age of each reading. Codex limits are read from its local session files only when enabled.
+- Task profiles that choose the model and effort, with cost estimates and per-task usage.
+- Stop requests for running delegations.
+- The server appears as **A2A Link** in the Windows Task Manager.
+- Shared settings in `$A2A_LINK_HOME/balancer.json`: `projects`, `read_codex_usage` and `database`.
+
+### Changed
+
+- Delegated Claude starts without user plugins, skills and hooks, which lowers its startup cost. Your own `deny` and `ask` permission rules still apply. Pass needed `SKILL.md` files in `skills`, or set `A2A_LINK_CLAUDE_LEAN=0` to load everything.
+
+### Security
+
+- Commands on the Terminal page are approved only in the dashboard. Shells and anything your policy denies, including `deny_args`, are refused. The page says whether the agent will see the output and lets you hide it.
+- `a2a-link approve-test` requires an interactive terminal.
+
+### Fixed
+
+- Stopping a task whose agent session is gone now finishes after about a minute, with a note that the end of the agent was not confirmed.
+- A ChatGPT review waits until a stop has finished.
+- The dashboard accepts Tailscale Serve over HTTPS. Such requests were refused with 403.
+- Delegated Codex can run commands on Windows when the Codex desktop app stored its own sandbox ports ([openai/codex#62397](https://github.com/openai/codex/issues/62397)). The sandbox stays on.
+- Delegated Claude is told which commands it may run and to run them without a wrapper such as `rtk`. Before, a wrapper made the permission rules refuse its tests.
+- A Codex task in which no command could start now ends as `failed`, not `done`.
+- Background tests work on Linux: a finished process that was not yet reaped no longer counts as running, which left jobs `lost`.
+
+### Compatibility
+
+- New dependencies: `pyte`, and `pywinpty` on Windows or `ptyprocess` elsewhere. SQLite columns are added on the next start.
+
+### Verification
+
+- Windows full suite (Python 3.12), run through A2A-Link's own background tests: **942 passed, 8 skipped, 54 warnings**.
+- Linux full suite (Ubuntu 24.04 in WSL 2, Python 3.12): **917 passed, 33 skipped, 62 warnings**.
+- The dashboard was opened from an iPhone over Tailscale Serve with HTTPS. Approving a command from the phone has not been verified.
+- macOS has not been tested.
+
 ## 2.3.0 — 2026-12-19
 
 ### Added

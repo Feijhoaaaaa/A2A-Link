@@ -49,7 +49,9 @@ def test_delegate_to_claude_success(monkeypatch, httpx_mock):
     monkeypatch.setattr("mcp_server.delegate.run_cli_task", lambda *a, **k: (0, "done", ""))
     httpx_mock.add_response(method="GET", url=re.compile(r".*/openapi.json$"),
                             json={"info": {"title": "A2A_Link balancer"}})
-    httpx_mock.add_response(method="POST", url=re.compile(r".*/tasks$"), json={"id": "t1"})
+    httpx_mock.add_response(method="POST", url=re.compile(r".*/tasks$"), json={"id": "t1", "selection": {
+        "model": "test", "effort": "low", "title": "Task", "profile": "simple"}})
+    httpx_mock.add_response(method="POST", url=re.compile(r".*/progress$"), json={"status": "in_progress"})
     httpx_mock.add_response(method="POST", url=re.compile(r".*/claim$"), json={"claimed": True})
     httpx_mock.add_response(method="POST", url=re.compile(r".*/complete$"), json={})
     assert delegate("claude", "say hi", "http://127.0.0.1:8000") == "done"
@@ -64,7 +66,9 @@ def test_delegate_reports_cli_failure_as_error_string(monkeypatch, httpx_mock):
     monkeypatch.setattr("mcp_server.delegate.run_cli_task", lambda *a, **k: (1, "", "bad prompt"))
     httpx_mock.add_response(method="GET", url=re.compile(r".*/openapi.json$"),
                             json={"info": {"title": "A2A_Link balancer"}})
-    httpx_mock.add_response(method="POST", url=re.compile(r".*/tasks$"), json={"id": "t1"})
+    httpx_mock.add_response(method="POST", url=re.compile(r".*/tasks$"), json={"id": "t1", "selection": {
+        "model": "test", "effort": "low", "title": "Task", "profile": "simple"}})
+    httpx_mock.add_response(method="POST", url=re.compile(r".*/progress$"), json={"status": "in_progress"})
     httpx_mock.add_response(method="POST", url=re.compile(r".*/claim$"), json={"claimed": True})
     httpx_mock.add_response(method="POST", url=re.compile(r".*/fail$"), json={"status": "pending"})
     result = delegate("codex", "say hi", "http://127.0.0.1:8000")

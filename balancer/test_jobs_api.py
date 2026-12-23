@@ -148,7 +148,7 @@ def _tailscale_serve_request(scope, headers: list[tuple[bytes, bytes]]) -> bool:
     scope_peer_kind = classify_peer(scope_peer)
     if scope_peer_kind not in ("loopback", "tailnet"):
         return False
-    allowed_forwarding = {b"x-forwarded-for", b"x-forwarded-host", b"tailscale-user-login",
+    allowed_forwarding = {b"x-forwarded-for", b"x-forwarded-host", b"x-forwarded-proto", b"tailscale-user-login",
                           b"tailscale-user-name", b"tailscale-user-profile-pic"}
     if any(name.lower() in FORWARDING_HEADERS and name.lower() not in allowed_forwarding
            for name, _ in headers):
@@ -162,6 +162,8 @@ def _tailscale_serve_request(scope, headers: list[tuple[bytes, bytes]]) -> bool:
             and len(user_login) == len(headers_info) == 1
             and user_login[0].strip()):
         return False
+    if _header_values(headers, "x-forwarded-proto") not in ([], ["http"], ["https"]):
+        return False  # Serve adds "https" on its HTTPS ports only
     if headers_info[0] != "https://tailscale.com/s/serve-headers":
         return False
     try:
@@ -208,7 +210,8 @@ def _origin_matches(scope, headers: list[tuple[bytes, bytes]]) -> bool:
     except ValueError:
         return False
     request_scheme = scope.get("scheme", "http").lower()
-    scheme_matches = (origin.scheme.lower() in ("http", "https") if proxied
+    forwarded_scheme = _header_values(headers, "x-forwarded-proto")
+    scheme_matches = (origin.scheme.lower() in (forwarded_scheme or ("http", "https")) if proxied
                       else origin.scheme.lower() == request_scheme)
     if (not scheme_matches
             or not origin.netloc or origin.username is not None or origin.password is not None
@@ -673,7 +676,8 @@ def register_test_job_routes(app: FastAPI, db_path: str, *, store=None,
         while True:
             deliveries = await run_in_threadpool(ready_deliveries, limit)
             remaining = deadline - time.monotonic()
-            if deliveries or not remaining > 0 or await request.is_disconnected():
+            stopping = getattr(getattr(app.state, "server", None), "should_exit", False)
+            if deliveries or not remaining > 0 or stopping or await request.is_disconnected():
                 break
             await asyncio.sleep(min(DELIVERY_POLL_INTERVAL_S, remaining))
         return _out(DeliveryListOut, {"deliveries": deliveries})
@@ -758,9 +762,15 @@ def register_test_job_routes(app: FastAPI, db_path: str, *, store=None,
         return view
 
     @app.get("/test-requests/{request_id}")
-    def test_request_get(request_id: str):
+    def test_request_get(request_id: str, issue_id: str | None = None,
+                         participant: str | None = None):
+        """With issue_id and participant, only a request that participant started is returned."""
         with db() as conn:
-            return _out(RequestOut, load_request(conn, request_id))
+            view = load_request(conn, request_id)
+            if (issue_id is not None or participant is not None) and not repo.test_request_started_by(
+                    conn, request_id, issue_id, participant):
+                raise repo.ApiError(404, "not_found", f"test request {request_id!r} not found")
+            return _out(RequestOut, view)
 
     @app.post("/test-requests/{request_id}/cancel")
     def test_request_cancel(request_id: str):
@@ -832,11 +842,18 @@ def register_test_job_routes(app: FastAPI, db_path: str, *, store=None,
 
     @app.post("/runners/register")
     def runner_register(body: RegisterIn, request: Request):
-        admin = os.environ.get(REGISTRATION_TOKEN_ENV, "")
-        if not admin:
+        accepted = [os.environ.get(REGISTRATION_TOKEN_ENV, "")]
+        try:  # only this OS user can write the file, so knowing it proves a local runner
+            accepted.append((tasklog.home() / tasklog.LOCAL_REGISTRATION_FILE)
+                            .read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeError):
+            pass
+        accepted = [secret for secret in accepted if secret]
+        if not accepted:
             raise repo.ApiError(503, "registration_disabled", f"{REGISTRATION_TOKEN_ENV} is not set")
         supplied = bearer(request)
-        if supplied is None or not hmac.compare_digest(supplied.encode(), admin.encode()):
+        if supplied is None or not any(hmac.compare_digest(supplied.encode(), secret.encode())
+                                       for secret in accepted):
             raise unauthorized("the registration bearer token is required")
         token = f"{body.runner_id}.{secrets.token_urlsafe(32)}"
         with db() as conn:

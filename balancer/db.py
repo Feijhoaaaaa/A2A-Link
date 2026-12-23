@@ -334,9 +334,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     if "result" not in cols:
         conn.execute("ALTER TABLE tasks ADD COLUMN result TEXT")
+    _ensure_columns(conn, "tasks", {"delegation": "TEXT", "stop_reason": "TEXT"})
     _ensure_columns(conn, "usage", {
         "weekly_pct_used": "REAL",
         "weekly_resets_at": "REAL",
+        "updated_at": "REAL",
+        "weekly_updated_at": "REAL",
     })
     conn.executescript(ISSUE_SCHEMA)
     # Databases created before profile resolution have no profile_source column.
