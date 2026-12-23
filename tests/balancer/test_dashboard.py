@@ -220,6 +220,9 @@ def scenario():
     done = request("req-done", [job("j-done", "succeeded", result=RESULT)], state="succeeded",
                    delivery=delivery("pending"))
     lost = request("req-lost", [job("j-lost", "lost", runner="linux-1", platform="linux")], state="lost")
+    done["test"] = {"project": "Shop", "name": "linux " + MARKUP}
+    done["jobs"][0].update(target={"labels": ["windows", "local"]}, summary="2 failed, 3 passed",
+                           failed=["test_price " + MARKUP, "test_tax"])
     others = [request(f"req-{name}", [job(f"j-{name}", "succeeded", result=RESULT)], state="succeeded",
                       delivery=delivery(name, reason))
               for name, reason in DELIVERY_CASES]
@@ -266,6 +269,12 @@ def test_request_list_is_fetched_only_when_the_stream_reports_a_change(run, tmp_
     assert out["intervals"] == []
     assert out["streamed"] == {"first": 1, "same": 0, "changed": 1, "retry": 1}
     assert "req-done" in out["listHtml"] and "req-lost" in out["listHtml"]
+
+
+def test_a_request_shows_its_test_result_and_failures(run, tmp_path):
+    row = run(tmp_path)["listHtml"].split('data-request="req-done"')[1].split("</tr>")[0]
+    assert "Shop" in row and "linux" in row and "2 failed, 3 passed" in row and "test_tax" in row
+    assert "this computer" in row and "windows + local" not in row and "4 s" in row
 
 
 def test_untrusted_text_is_escaped_everywhere(run, tmp_path):

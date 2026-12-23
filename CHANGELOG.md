@@ -8,6 +8,14 @@
 - Expanding the uncommitted files in Git Graph lists each of them, and a new folder no longer counts as one file.
 - `a2a-link add-project` adds any repository to the dashboard without a restart.
 
+### Changed
+
+- The **Test jobs** page names the project and test of each request and shows its counts, time and failed tests. Requests run by the local runner say "this computer" instead of the runner's labels.
+
+### Fixed
+
+- The local test runner is no longer started twice when a file time is slightly ahead of the system clock.
+
 ## 2.4.0 — 2026-12-23
 
 ### Added

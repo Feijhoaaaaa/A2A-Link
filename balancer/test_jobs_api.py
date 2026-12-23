@@ -48,6 +48,7 @@ from pydantic import (AliasChoices, BaseModel, ConfigDict, Field, JsonValue, Str
 from balancer import repository as repo
 from balancer import tasklog
 from balancer.db import get_connection, write_tx
+from balancer.test_summary import headline
 
 GiB = 1024 ** 3
 MiB = 1024 ** 2
@@ -431,8 +432,25 @@ class RequestOut(_Out):
         return data
 
 
+class ListedJobOut(JobOut):
+    summary: str | None = None
+    failed: list[str] = []
+
+
+class TestNameOut(_Out):
+    __test__ = False
+
+    project: str | None
+    name: str
+
+
+class ListedRequestOut(RequestOut):
+    test: TestNameOut | None = None
+    jobs: list[ListedJobOut] = Field(min_length=1)
+
+
 class TestRequestListOut(_Out):
-    requests: list[RequestOut]
+    requests: list[ListedRequestOut]
 
 
 class ReservationOut(_Out):
@@ -486,6 +504,17 @@ class HeartbeatOut(_Out):
                                                                "log_offset"))
     log_truncated: bool = Field(False, validation_alias=AliasChoices("log_truncated", "truncated"))
     cancel_requested: bool = False
+
+
+def test_names(profiles: list) -> list[dict | None]:
+    from mcp_server.project_tests import TestCommandError, TestStore  # it imports this package
+    try:
+        return TestStore().names(profiles)
+    except (TestCommandError, OSError):  # names are a convenience; the list must still load
+        return [None] * len(profiles)
+
+
+test_names.__test__ = False
 
 
 def _out(model: type[BaseModel], data: Any) -> dict:
@@ -657,6 +686,9 @@ def register_test_job_routes(app: FastAPI, db_path: str, *, store=None,
     def test_request_list(limit: Annotated[int, Query(ge=1, le=50)] = 50):
         with db() as conn:
             requests = store.list_test_requests(conn, limit)
+        requests = [{**view, "test": name, "jobs": [
+            {**job, **dict(zip(("summary", "failed"), headline(job.get("result"))))} for job in view["jobs"]]}
+            for view, name in zip(requests, test_names([view["profile"] for view in requests]))]
         return _out(TestRequestListOut, {"requests": requests})
 
     def ready_deliveries(limit: int) -> list[dict]:
