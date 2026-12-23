@@ -16,6 +16,7 @@ _PASSING = re.compile(
     r"|^bringing up nodes|^\s*$")
 _RULE = re.compile(r"^=+ (.+?) =+$")
 _BLOCK = re.compile(r"^_{3,} (.+?) _{3,}$")
+_PYTEST_TOTALS = re.compile(r"^(?:=+ )?(\d+ \w+(?:, \d+ \w+)*) in \d[\d.]*s\b", re.M)
 _LOCATION = re.compile(r"^\S.*:\d+: ")
 
 
@@ -84,3 +85,12 @@ def summarize(stdout: str, stderr: str = "", *, succeeded: bool, error: str | No
         detail = "\n".join(_clip(text, MAX_CHARS // len(rest), keep_end=True) for text in rest)
     failures = "\n".join(part for part in (error and _clip(error, 1000), detail) if part)
     return {**out, "failures": failures or "no output"}
+
+
+def headline(result: dict | None) -> tuple[str | None, list[str]]:
+    """One line for a list: the counts, and the names of failed tests."""
+    text = clean(f"{(result or {}).get('stdout_tail') or ''}\n{(result or {}).get('stderr_tail') or ''}")
+    totals = _PYTEST_TOTALS.findall(text)  # framed by "=" unless pytest runs with -q
+    counts = re.sub(r",? \d+ warnings?", "", totals[-1]) if totals else None
+    names = re.findall(r"^(?:FAILED|ERROR) (\S+)", text, re.M)
+    return counts, list(dict.fromkeys(name.rsplit("::", 1)[-1] for name in names))[:MAX_FAILURES]
