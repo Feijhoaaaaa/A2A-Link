@@ -491,3 +491,12 @@ def test_panel_speaks_the_mcp_apps_protocol(tmp_path):
     assert {"jsonrpc": "2.0", "id": "x", "result": {}} in out["sent"]
     assert out["refresh"]["params"] == {"name": "dashboard", "arguments": {}}
     assert out["status"] == "offline"
+
+
+def test_review_waits_until_a_stop_is_finished(link, monkeypatch):
+    link.config()
+    request_id = data(submit())["request_id"]
+    states = iter(["stopping", "stopping", "cancelled"])
+    monkeypatch.setattr(approval.DelegationManager, "start", lambda *_a, **_k: {"task_id": "t1", "status": "in_progress"})
+    monkeypatch.setattr(approval.DelegationManager, "wait", lambda *_a: {"task_id": "t1", "status": next(states)})
+    assert review(link, request_id, True)[0]["status"] == "cancelled"

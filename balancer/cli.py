@@ -1,9 +1,15 @@
 import os
+import sys
 
 import click
 import httpx
 
 from balancer.updater import UpdateError, update_installation
+
+
+for _stream in (sys.stdout, sys.stderr):  # redirected Windows output may lack Polish letters
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(errors="replace")
 
 
 def _base_url() -> str:
@@ -17,6 +23,18 @@ def _client() -> httpx.Client:
 @click.group()
 def main():
     """agentctl — sterowanie balancerem A2A_Link."""
+
+
+@main.command("start")
+def start():
+    """Uruchom A2A Link w tle i pokaż adres."""
+    from balancer.starter import StartError, start_server
+    address = _base_url().rstrip("/")
+    try:
+        started = start_server(address)
+    except (StartError, ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"A2A Link: {'started' if started else 'already running'} at {address}/")
 
 
 @main.command()
@@ -51,6 +69,49 @@ def issues():
         click.echo(f"needs_human {t['id']}: {t['description']} — {t['error']}")
     for i in incidents:
         click.echo(f"incident #{i['id']} [{i['agent']}] {i['kind']}: {i['detail']}")
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+@main.command("approve-test")
+@click.argument("proposal", required=False)
+def approve_test(proposal):
+    """Zatwierdź test zaproponowany przez agenta (bez argumentu: pokaż oczekujące)."""
+    from mcp_server.project_tests import TestStore
+    store = TestStore()
+    pending = store.pending()
+    if proposal is None:
+        for key, raw in pending.items():
+            click.echo(f"{key}: {raw['project']} / {raw['name']}: {raw['command']}")
+        if not pending:
+            click.echo("Brak oczekujących testów.")
+        return
+    if not _interactive():  # an agent could otherwise pipe its own answer
+        raise click.ClickException("Zatwierdzanie wymaga interaktywnego terminala.")
+    raw = pending.get(proposal)
+    if raw is None:
+        raise click.ClickException(f"Nie ma oczekującego testu {proposal}")
+    click.echo(f"Projekt: {raw['project']}\nTest: {raw['name']}\nPolecenie: {raw['command']}\n"
+               f"Folder: {raw['directory'] or '(główny)'}\nLimit czasu: {raw['timeout_s']} s")
+    if click.confirm("Zatwierdzić?"):
+        store.approve(proposal)
+        click.echo("Zatwierdzono.")
+    else:
+        store.reject(proposal)
+        click.echo("Odrzucono.")
+
+
+@main.command("stop")
+def stop():
+    """Zakończ proces A2A Link, także gdy się zawiesił."""
+    from balancer.stopper import StopError, stop_server
+    try:
+        how = stop_server(_base_url())
+    except StopError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"A2A Link: {how}." if how else "A2A Link: not found (not running).")
 
 
 @main.command("update")

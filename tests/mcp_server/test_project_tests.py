@@ -1,0 +1,335 @@
+"""Agent-facing test jobs: approval, the on-demand runner and condensed results."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+from mcp_types import ElicitResult
+
+import mcp_server.server as server_module
+from balancer.app import create_app
+from balancer.cli import main as cli
+from mcp_server import local_runner, project_tests
+from mcp_server.issue_service import IssueService
+from mcp_server.server import build_server
+from mcp_server.test_runner import ProfileError, RunnerSettings
+from tests.mcp_server.test_server_mcp import MODES, _call, _payload
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args], cwd=cwd,
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "Shop"
+    root.mkdir()
+    (root / "test_shop.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    git(root, "init", "-b", "main")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "init")
+    return root
+
+
+@pytest.fixture
+def no_submit(monkeypatch):
+    sent = []
+    monkeypatch.setattr(server_module, "ensure_balancer", lambda *_: None)
+    monkeypatch.setattr(server_module, "submit",
+                        lambda _s, project, name, command: sent.append((project.name, name, command))
+                        or {"status": "queued", "request_id": "r"})
+    return sent
+
+
+COMMAND = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+
+
+def answer(approve, asked):
+    async def callback(_context, params):
+        asked.append(params.message)
+        return ElicitResult(action="accept", content={"approve": approve})
+    return callback
+
+
+@MODES
+def test_a_command_is_approved_once_and_again_after_a_change(repo, no_submit, mode):
+    server, asked = build_server(), []
+    args = {"cwd": str(repo), "name": "unit", "command": COMMAND}
+    for call in (args, args, {"cwd": str(repo), "name": "unit"}):
+        _, res = _call(server, "start_tests", call, answer(True, asked), mode)
+        assert _payload(res)["status"] == "queued"
+    assert len(asked) == 1 and "pytest" in asked[0] and "Shop" in asked[0]
+    _, res = _call(server, "start_tests", {**args, "command": [*COMMAND, "--lf"]}, answer(False, asked), mode)
+    assert _payload(res)["status"] == "rejected" and len(asked) == 2
+    _, res = _call(server, "list_tests", {"cwd": str(repo)}, mode=mode)
+    assert "--lf" not in _payload(res)["tests"]["unit"]["command"]
+    assert len(no_submit) == 3 and project_tests.TestStore().pending() == {}
+
+
+def test_a_cancelled_question_leaves_a_proposal_for_the_terminal(repo, no_submit, monkeypatch):
+    monkeypatch.setattr("balancer.cli._interactive", lambda: True)
+    async def cancel(_context, _params):
+        return ElicitResult(action="cancel")
+    args = {"cwd": str(repo), "name": "unit", "command": COMMAND}
+    _, res = _call(build_server(), "start_tests", args, cancel)
+    out = _payload(res)
+    assert out["status"] == "needs_approval" and no_submit == []
+    proposal = out["hint"].split()[-1]
+    result = CliRunner().invoke(cli, ["approve-test", proposal], input="y\n")
+    assert result.exit_code == 0 and "pytest" in result.output, result.output
+    _, res = _call(build_server(), "start_tests", {"cwd": str(repo), "name": "unit"})
+    assert _payload(res)["status"] == "queued"
+
+
+def test_invalid_calls_explain_themselves_without_asking(repo, no_submit, tmp_path):
+    server = build_server()
+    for change, text in (({"name": "unit"}, "unknown test"), ({"command": ["no-such-program-x"]}, "not found"),
+                         ({"command": COMMAND, "directory": ".."}, "inside the project"),
+                         ({"command": COMMAND, "name": "../x"}, "name must be"),
+                         ({"command": COMMAND, "cwd": str(tmp_path)}, "Git repository")):
+        _, res = _call(server, "start_tests", {"cwd": str(repo), "name": "unit", **change})
+        assert text in _payload(res)["error"], change
+    assert no_submit == []
+
+
+def test_worktrees_share_approvals_and_the_project_environment(repo, tmp_path):
+    tool = repo / ".venv" / ("tool.exe" if os.name == "nt" else "tool")
+    tool.parent.mkdir()
+    tool.write_bytes(b"")
+    tool.chmod(0o755)
+    git(repo, "worktree", "add", str(tmp_path / "wt"))
+    worktree = project_tests.find_project(str(tmp_path / "wt"))
+    command = project_tests.make_command(worktree, [f".venv/{tool.name}"])
+    assert os.path.samefile(command.argv[0], tool)
+    store = project_tests.TestStore()
+    store.approve(store.propose(worktree, "unit", command))
+    main = project_tests.find_project(str(repo))
+    assert store.tests(main) == {"unit": command} and worktree.root != main.root
+
+
+def test_the_runner_accepts_only_exact_approved_commands(repo):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    command = project_tests.make_command(project, COMMAND)
+    proposal = store.propose(project, "unit", command)
+    with pytest.raises(ProfileError):
+        local_runner.ApprovedTests().resolve(proposal)
+    store.approve(proposal)
+    assert local_runner.ApprovedTests().resolve(proposal).argv == command.argv
+    store.approve(store.propose(project, "unit", project_tests.make_command(project, [*COMMAND, "-x"])))
+    with pytest.raises(ProfileError):
+        local_runner.ApprovedTests().resolve(proposal)
+
+
+def test_registration_needs_the_local_secret(tmp_path, monkeypatch):
+    monkeypatch.delenv("A2A_LINK_RUNNER_REGISTRATION_TOKEN", raising=False)
+    api = TestClient(create_app(str(tmp_path / "reg.db")))
+    body = {"runner_id": "local-x", "labels": ["windows"], "platform": "windows", "rotate": True}
+
+    def register(secret):
+        return api.post("/runners/register", headers={"Authorization": f"Bearer {secret}"}, json=body)
+    assert register("anything").status_code == 503
+    secret = local_runner._registration_secret()
+    assert register("anything").status_code == 401
+    assert register(secret).status_code == 200
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    """A real balancer on a free port."""
+    monkeypatch.delenv("A2A_LINK_RUNNER_REGISTRATION_TOKEN", raising=False)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(create_app(str(tmp_path / "live.db")), log_config=None))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.05)
+    yield IssueService(url)
+    server.should_exit = True
+    thread.join(10)
+
+
+def approve(repo, argv):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    command = project_tests.make_command(project, argv)
+    store.approve(store.propose(project, "unit", command))
+    return project, command
+
+
+def finish(service, request_id, **kw):
+    for _ in range(3):
+        out = project_tests.fetch_result(service, request_id, 40, **kw)
+        if out["status"] in project_tests.FINAL_STATES:
+            return out
+    raise AssertionError(out)
+
+
+def test_tests_run_in_a_separate_runner_and_report_only_the_failure(repo, live, monkeypatch):
+    (repo / "test_shop.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', range(200))\ndef test_ok(n): pass\n"
+        "def test_price(): assert 2 + 2 == 5\n", encoding="utf-8")
+    started = []
+    spawn = subprocess.Popen
+
+    def track(argv, *args, **options):
+        process = spawn(argv, *args, **options)
+        if "mcp_server.local_runner" in argv:
+            started.append(process)
+        return process
+    monkeypatch.setattr(local_runner.subprocess, "Popen", track)
+    try:
+        project, command = approve(repo, COMMAND)
+        sent = project_tests.submit(live, project, "unit", command)
+        (repo / "test_shop.py").write_text("def test_later_edit(): pass\n", encoding="utf-8")
+        out = finish(live, sent["request_id"], log_lines=5)
+        assert out["status"] == "failed" and "1 failed, 200 passed" in out["summary"]
+        assert "test_price" in out["failures"] and "test_ok" not in out["failures"]
+        assert "1 failed" in list(out["log"].values())[0]
+        second = project_tests.submit(live, project, "unit", command)
+        out = finish(live, second["request_id"])
+        assert out["status"] == "succeeded" and out["summary"].startswith("1 passed")
+        assert "failures" not in out
+        assert len(started) == 1, "one runner serves both requests"
+        assert list((project_tests.link_home() / "participant-snapshots").iterdir()) == []
+    finally:
+        for process in started:
+            process.kill()
+            process.wait(10)
+
+
+def test_a_runner_that_is_still_starting_is_not_started_twice(monkeypatch):
+    started = []
+    monkeypatch.setattr(local_runner.subprocess, "Popen", lambda argv, **_: started.append(argv))
+    for _ in range(3):
+        local_runner.ensure_local_runner("http://127.0.0.1:1")
+    assert len(started) == 1
+    marker = local_runner.runner_dir() / "starting"
+    os.utime(marker, (time.time() - 60, time.time() - 60))  # it never came up
+    local_runner.ensure_local_runner("http://127.0.0.1:1")
+    assert len(started) == 2
+
+
+def test_a_runner_that_died_mid_job_does_not_block_later_tests(repo, live, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    (local_runner.runner_dir() / "state.json").write_text('{"generation": 0, "busy": true}', encoding="utf-8")
+    project, command = approve(repo, COMMAND)
+    sent = project_tests.submit(live, project, "unit", command)
+    code = local_runner.serve(live.base_url, idle_exit_s=0.5, settings=RunnerSettings(idle_poll_s=0.1))
+    out = project_tests.fetch_result(live, sent["request_id"])
+    assert code == 0 and out["status"] == "succeeded", out
+    view = httpx.get(f"{live.base_url}/test-requests/{sent['request_id']}").json()
+    assert view["jobs"][0]["runner_id"] == f"local-{project_tests.PLATFORM}-2"
+
+
+def test_a_queued_job_says_why_it_waits(repo, live, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    project, command = approve(repo, COMMAND)
+    sent = project_tests.submit(live, project, "unit", command)
+    (local_runner.runner_dir() / "runner.log").write_text("registration refused (HTTP 503)", encoding="utf-8")
+    out = project_tests.fetch_result(live, sent["request_id"])
+    assert out["status"] == "queued" and "HTTP 503" in out["hint"]
+
+
+def test_an_agent_asks_and_learns_only_the_outcome(repo, live, monkeypatch, tmp_path):
+    monkeypatch.setattr(server_module, "BALANCER_URL", live.base_url)
+    server = build_server()
+    ask = {"argv": [sys.executable, "-c", "print('hello')"], "cwd": str(repo), "reason": "Check"}
+    _, res = _call(server, "ask_user_to_run", ask)
+    out = _payload(res)
+    assert out["status"] == "waiting" and out["url"].endswith("/dashboard#terminalPage")
+    _, res = _call(server, "get_user_command_result", {"request_id": out["request_id"], "wait_s": 0})
+    assert _payload(res)["status"] == "waiting"
+    httpx.post(f"{live.base_url}/user-commands/{out['request_id']}/approve",
+               headers={"Sec-Fetch-Site": "same-origin"}).raise_for_status()
+    _, res = _call(server, "get_user_command_result", {"request_id": out["request_id"], "wait_s": 20})
+    assert _payload(res)["status"] == "succeeded" and "hello" in _payload(res)["output"]
+
+
+def test_the_users_own_deny_rule_also_blocks_asking(repo, tmp_path, monkeypatch):
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"allowed_roots": [str(repo)], "commands": {
+        "git": {"rules": [{"prefix": ["push"], "level": "deny"}]}}}), encoding="utf-8")
+    monkeypatch.setenv("A2A_LINK_POLICY", str(policy))
+    _, res = _call(build_server(), "ask_user_to_run", {"argv": ["git", "push"], "cwd": str(repo), "reason": "x"})
+    assert _payload(res)["status"] == "refused" and "policy" in _payload(res)["error"]
+
+
+@MODES
+def test_declining_rejects_the_proposal(repo, no_submit, mode):
+    async def decline(_context, _params):
+        return ElicitResult(action="decline")
+    args = {"cwd": str(repo), "name": "unit", "command": COMMAND}
+    _, res = _call(build_server(), "start_tests", args, decline, mode)
+    assert _payload(res)["status"] == "rejected" and no_submit == []
+    assert project_tests.TestStore().pending() == {}
+
+
+@MODES
+def test_a_client_without_elicitation_gets_the_proposal(repo, no_submit, mode):
+    args = {"cwd": str(repo), "name": "unit", "command": COMMAND}
+    _, res = _call(build_server(), "start_tests", args, mode=mode)
+    out = _payload(res)
+    assert out["status"] == "needs_approval" and no_submit == []
+    assert out["hint"].split()[-1] in project_tests.TestStore().pending()
+
+
+def test_a_piped_answer_cannot_approve(repo):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    proposal = store.propose(project, "unit", project_tests.make_command(project, COMMAND))
+    result = CliRunner().invoke(cli, ["approve-test", proposal], input="y\n")
+    assert result.exit_code and store.tests(project) == {} and proposal in store.pending()
+
+
+def test_parallel_changes_keep_every_proposal(repo):
+    project = project_tests.find_project(str(repo))
+    command = project_tests.make_command(project, COMMAND)
+    threads = [threading.Thread(target=lambda n=n: project_tests.TestStore().propose(project, f"t{n}", command))
+               for n in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(project_tests.TestStore().pending()) == 12
+
+
+def test_an_empty_registration_secret_is_replaced():
+    path = project_tests.link_home() / local_runner.LOCAL_REGISTRATION_FILE
+    path.write_text("", encoding="utf-8")
+    secret = local_runner._registration_secret()
+    assert len(secret) > 30 and local_runner._registration_secret() == secret
+
+
+def test_a_waiting_test_is_approved_only_on_the_dashboard(repo, tmp_path):
+    api = TestClient(create_app(str(tmp_path / "approve.db")))
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    command = project_tests.make_command(project, COMMAND)
+    proposal = store.propose(project, "unit", command)
+    assert f'"id": "{proposal}"' in api.get("/events?once=true").text
+    assert api.post(f"/test-approvals/{proposal}/approve").status_code == 403
+    assert store.tests(project) == {}
+    page = {"Sec-Fetch-Site": "same-origin"}
+    assert api.post(f"/test-approvals/{proposal}/approve", headers=page).json() == {"status": "approved"}
+    assert store.tests(project) == {"unit": command}
+    assert api.post(f"/test-approvals/{proposal}/approve", headers=page).status_code == 404
+    other = store.propose(project, "other", command)
+    api.post(f"/test-approvals/{other}/reject", headers=page).raise_for_status()
+    assert store.pending() == {} and "other" not in store.tests(project)
+
+
+def test_an_approval_form_stays_valid_for_a_day(monkeypatch):
+    seen = []
+    original = server_module.RequestStateSecurity.ephemeral
+    monkeypatch.setattr(server_module.RequestStateSecurity, "ephemeral",
+                        lambda **kw: seen.append(kw["ttl"]) or original(**kw))
+    build_server()
+    assert seen == [24 * 3600]

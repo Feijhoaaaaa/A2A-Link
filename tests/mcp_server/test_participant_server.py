@@ -39,8 +39,10 @@ class FakeService:
         self.requests[body["request_id"]] = response
         return response
 
-    def get_test_request(self, request_id):
-        return self.requests.get(request_id)
+    def get_test_request(self, request_id, **scope):
+        if scope != {"issue_id": "i_de6fda66d9", "participant": "codex"} or request_id not in self.requests:
+            raise RuntimeError("not found")
+        return self.requests[request_id]
 
 
 @pytest.fixture
@@ -139,11 +141,12 @@ def test_start_tests_failure_is_reported_without_fabricating_request_id(tmp_path
 
 def test_get_test_request_is_read_only_and_scoped_to_origin(valid_scope):
     _, service, scope = valid_scope
-    service.requests["request-1"] = {"request_id": "request-1", "state": "running",
-                                     "session_ref": scope.session_ref}
+    # The balancer never returns session_ref; it checks the scope itself.
+    service.requests["request-1"] = {"request_id": "request-1", "state": "running", "jobs": [
+        {"job_id": "j", "target": "linux", "state": "running", "result": None}]}
     tools = ParticipantTools(scope, service, Path.cwd())
 
-    assert tools.get_test_request("request-1")["state"] == "running"
+    assert tools.get_test_request("request-1")["status"] == "running"
     assert tools.get_test_request("somebody-elses-request")["status"] == "error"
 
 

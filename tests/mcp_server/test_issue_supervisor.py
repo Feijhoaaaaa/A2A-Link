@@ -284,7 +284,12 @@ def test_recovery_terminates_and_proves_posix_process_group_empty(tmp_path):
     assert method == "terminated"
     assert journal.read()[-1]["event"] == "termination_done"
     assert journal.read()[-1]["method"] == "terminated"
-    assert subprocess.run(["kill", "-0", f"-{identity['group']}"], check=False).returncode != 0
+    proc.wait(timeout=5)  # until it is reaped, the kernel also finds the ended leader
+    deadline = time.monotonic() + 5
+    with pytest.raises(ProcessLookupError):  # kill(1) from procps returns 0 even for a missing group
+        while time.monotonic() < deadline:
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)  # init reaps the grandchild
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process identity specific")

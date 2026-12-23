@@ -324,3 +324,17 @@ def test_named_skills_are_validated_and_readable(tmp_path):
     for bad in ("SKILL.md", str(tmp_path / "missing" / "SKILL.md"), str(tmp_path)):
         with pytest.raises(ValueError):
             skill_files([bad])
+
+
+def test_lean_claude_keeps_the_users_restrictions(tmp_path, monkeypatch):
+    import json
+    from mcp_server.delegate import claude_command
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert "--settings" not in claude_command("x")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"permissions": {"allow": ["Bash(*)"], "deny": ["Read(~/.ssh/**)"]}}), encoding="utf-8")
+    command = claude_command("x")
+    assert json.loads(command[command.index("--settings") + 1]) == {"permissions": {"deny": ["Read(~/.ssh/**)"]}}
+    settings.write_text("{broken", encoding="utf-8")
+    result = d.DelegationManager("http://x").start("claude", "x", str(tmp_path))
+    assert result["status"] == "refused" and "settings.json" in result["error"]

@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from fastapi import HTTPException
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse
 
 from balancer import settings
 from balancer.git_history import git_history
@@ -62,7 +62,7 @@ def install_console(app, static):
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():
-        return Response(status_code=204)
+        return FileResponse(static / "a2a.ico", media_type="image/x-icon")
 
     @app.get("/projects")
     def list_projects():
@@ -86,7 +86,7 @@ def install_console(app, static):
     @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard():
         page = (static / "dashboard.html").read_text(encoding="utf-8")
-        for part in ("graph", "explorer", "console"):
+        for part in ("graph", "terminal", "explorer", "console"):
             fragment = (static / f"{part}.html").read_text(encoding="utf-8")
             page = page.replace(f"<!-- {part} -->", fragment)
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})

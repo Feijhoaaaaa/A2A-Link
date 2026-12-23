@@ -83,3 +83,21 @@ def test_binary_changes_and_untrusted_paths(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for path in (".", "", str(tmp_path / ".." / tmp_path.name), r"\\server\share"):
         assert not git_history(path)["commits"]
+
+
+def test_branch_tips_name_the_default_and_current_branch(tmp_path):
+    git(tmp_path, "init", "-b", "main")
+    git(tmp_path, "commit", "--allow-empty", "-m", "Root")
+    root = git(tmp_path, "rev-parse", "HEAD")
+    assert git_history(str(tmp_path))["default"] == "main"
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", root)
+    git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git(tmp_path, "checkout", "-b", "work")
+    data = git_history(str(tmp_path))
+    assert (data["default"], data["current"]) == ("origin/main", "work")
+    tips = {t["name"]: t for t in data["tips"]}
+    assert set(tips) == {"main", "work", "origin/main"}
+    assert tips["origin/main"]["remote"] and not tips["work"]["remote"]
+    assert tips["work"]["sha"] == root and datetime.fromisoformat(tips["work"]["date"]).tzinfo
+    git(tmp_path, "checkout", "--detach")
+    assert git_history(str(tmp_path))["current"] == ""

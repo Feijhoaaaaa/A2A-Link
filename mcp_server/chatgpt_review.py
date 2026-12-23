@@ -150,6 +150,6 @@ def review(request_id, url, confirm):
                      ("submitted" if task_id else "failed", task_id, request_id))
     if task_id:
         click.echo(f"Task {task_id}", err=True)
-        while job["status"] == "in_progress":
+        while job["status"] in ("in_progress", "stopping"):
             job = manager.wait(task_id, 30)
     return job

@@ -81,28 +81,34 @@ For an existing installation on version 2.1.0 or newer, update from the CLI with
 ## Running the balancer and the dashboard
 
 ```bash
-<python> -m balancer.app
+<venv>/Scripts/a2a-link start   # Linux/macOS: <venv>/bin/a2a-link start
 ```
 
-The balancer binds `127.0.0.1:8000` and stores its state in `a2a_link.db` in the current directory (override with `A2A_LINK_DB`). Logs, snapshots and worktrees live under `A2A_LINK_HOME` (default `~/.a2a_link`, i.e. `%USERPROFILE%\.a2a_link` on Windows).
+`start` runs the server in the background, waits until it answers and prints its address. A server that already runs is left alone. The log is `$A2A_LINK_HOME/server.log`. To keep the server in the terminal instead, run `<python> -m balancer.app`.
+
+On Windows the server can appear in Task Manager as **A2A Link** with its own icon. `python -m balancer.windows_app` builds `.venv\app\A2A Link.exe`, a renamed copy of this environment's Python, and prints its path; start the server with `& ".venv\app\A2A Link.exe" -m balancer.app`.
+
+The balancer binds `127.0.0.1:8000` and stores its state in `a2a_link.db` in the directory it starts from; `a2a-link start` and agents use the A2A Link checkout. Set another file with `A2A_LINK_DB` or `"database"` in `$A2A_LINK_HOME/balancer.json`. Logs, snapshots and worktrees live under `A2A_LINK_HOME` (default `~/.a2a_link`, i.e. `%USERPROFILE%\.a2a_link` on Windows).
 
 Open `http://127.0.0.1:8000/dashboard` in a browser on the same machine. The dashboard is a single self-contained page (no external scripts, fonts or CDNs) with:
 
+- **live**, the connection indicator: click it to stop the server, then confirm. Stored data stays. An agent starts the server again when it next delegates a task or runs tests through A2A Link.
+  - `a2a-link stop` does the same from a terminal. It also ends a hung or older server process, and prints `not found` when none is running. It never ends another program on the port or an agent's chat that hosts the server.
 - **Usage windows** and **Incidents**, live over the `/events` stream.
-- **Test requests**: the newest 50 requests from `GET /test-requests?limit=50`, refreshed every 5 seconds. Selecting one shows each job's state, target/OS, runner ID and platform, the snapshot SHA-256, the requested resources while the job is queued or running, and the effective resources only once the runner has reported a result. Logs are read from the bounded log endpoint only when you expand them. **Cancel** appears only while some job can still be cancelled.
+- **Test requests**: the newest 50 requests from `GET /test-requests?limit=50`, fetched again only when the event stream reports a change. Selecting one shows each job's state, target/OS, runner ID and platform, the snapshot SHA-256, the requested resources while the job is queued or running, and the effective resources only once the runner has reported a result. Logs are read from the bounded log endpoint only when you expand them. **Cancel** appears only while some job can still be cancelled.
   - A **lost** job means its lease expired and the balancer could not prove the process stopped. The runner slot stays held and needs manual resolution; the job is never retried or reported as successful.
   - A finished request from a managed issue session shows its durable delivery state: pending, active, delivered, failed, or undeliverable. Results resume the same Link-managed CLI session when it is idle; the runner never receives provider session IDs or CLI credentials.
 - **Delegated tasks** with prompt, live log and result, and **Issues** with participants, messages, proposals, decisions and integrations. Participant rows include a copyable session ID and a shell command that resumes the same CLI chat from its saved worktree.
 
 By default, the dashboard and every non-runner route are loopback-only. The balancer also supports Tailscale Serve for the dashboard: it accepts proxied requests only when Tailscale's user identity headers are present, the forwarded client IP is in a Tailscale range, and the forwarded host matches the request's `*.ts.net` host. State-changing browser requests must still pass the same-origin check. Use Tailscale Serve only for devices trusted by your tailnet ACL; never use Tailscale Funnel or another public reverse proxy.
 
-To share the dashboard with your tailnet, serve the local balancer port (change `8088` if that port is already assigned):
+To share the dashboard with your tailnet, serve the local balancer port (change `8443` if that port is already assigned):
 
 ```bash
-tailscale serve --http=8088 --bg http://127.0.0.1:8000
+tailscale serve --https=8443 --bg http://127.0.0.1:8000
 ```
 
-Then open `http://<device>.<tailnet>.ts.net:8088/dashboard` from a device in the same tailnet.
+Then open `https://<device>.<tailnet>.ts.net:8443/dashboard` from a device in the same tailnet. HTTPS certificates must be enabled for the tailnet, and the device name then appears in public certificate logs. Plain `--http=8088` also works, but browsers then leave out a header that the **Terminal** page needs, so commands cannot be approved there.
 
 ### Optional: local layout preview with Vercel
 
@@ -120,6 +126,30 @@ a2a-chatgpt review <request_id>
 ```
 
 Everything the read tools return, including task prompts, results and logs, is sent to OpenAI when ChatGPT calls them. Setup for Windows and Linux, the security model and troubleshooting are in [docs/chatgpt.md](docs/chatgpt.md).
+
+## Tests from any agent chat
+
+Agents connected to the `a2a-link` MCP server can run a project's long tests in the background, without setting up a runner:
+
+- `list_tests(cwd)` shows the commands approved for the project.
+- `start_tests(cwd, name)` copies the current code and queues the test. The agent can keep editing. A new or changed command, folder or time limit is passed as `command`, `directory` or `timeout_s` and needs the user's approval once. Tests that wait for you are listed on the **Test jobs** page, where you can approve or reject them; `a2a-link approve-test <id>` does the same in an interactive terminal. Declining removes the proposal.
+- `get_test_result(request_id)` returns counts and failures with their place in the code. Passing tests are left out. `log_lines` adds the end of the full log, which also stays in the dashboard.
+
+Approved commands are stored in `$A2A_LINK_HOME/project-tests.json` and shared by all worktrees of the repository. Tests run on this computer with your own permissions, one job at a time. The local runner starts with the first job and exits after two idle minutes; its log is `$A2A_LINK_HOME/runner-local/runner.log`.
+
+The copy holds no virtual environment or `node_modules`, so name the project's own interpreter, for example `[".venv/Scripts/python.exe", "-m", "pytest", "-q"]`. Relative program paths are looked up in the project.
+
+The next section is optional. You need it only for Linux targets, other machines or custom runner profiles.
+
+## Commands only you can run
+
+When an agent needs an interactive sign-in or another command it cannot run itself, it calls `ask_user_to_run(argv, cwd, reason, private)`. The request appears on the **Terminal** page of the dashboard with the exact command, program and folder. Nothing runs until you press **Run**, and each approval covers one run.
+
+You answer the program's questions on the same page. Typed text goes from the browser through the local server straight to the program. It is not logged, stored or returned. Once you have typed anything, or when `private` is set, the agent gets only the state and exit code from `get_user_command_result`; otherwise it gets the end of the output. The request says which applies, and you can hide the output before you press **Run**.
+
+- Shells and system tools such as `powershell` or `cmd` are refused, and so is a command your policy marks `deny`. Commands run without administrator rights and stop after 30 minutes. Waiting requests expire after 30 minutes.
+- `$A2A_LINK_HOME/user-commands.jsonl` records the command, decision and exit code. Screens are kept only in memory.
+- This keeps secrets out of the conversation, but it is not a sandbox. An agent with unrestricted shell access runs as the same user: after a sign-in it can use the signed-in program and may be able to read its stored token.
 
 ## Background test runners
 
@@ -308,7 +338,7 @@ Set `A2A_LINK_PROFILE_CONFIG` on the balancer and its launchers to a copy of [th
 
 The rate table uses [Codex Standard credits](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business) and [Claude reference API USD](https://platform.claude.com/docs/en/about-claude/pricing) per million tokens. These are estimates, not account charges. Cached reads count once, reasoning is part of output, Claude cache writes are separate. Missing usage is displayed as unavailable. Daily and rolling totals group by local start date. A requested model is labeled separately when the CLI cannot confirm it.
 
-Select a delegation in the local dashboard for session IDs, progress, workspace, result and stop controls. Stop requests are cooperative between the balancer and the worker, which polls about once per second and terminates the child process tree. A disconnected worker cannot acknowledge a stop. A waiting MCP call returns the outcome, or poll `get_delegation_result` until terminal. A user stop returns `cancelled` with the reason and `retry_allowed=false`. Keep partial work for review. Never retry a stopped task.
+Select a delegation in the local dashboard for session IDs, progress, workspace, result and stop controls. Stop requests are cooperative between the balancer and the worker, which polls about once per second and terminates the child process tree. When a worker has not reported for a minute, the stop is closed as `cancelled` with a note that the agent's end was not confirmed. A waiting MCP call returns the outcome, or poll `get_delegation_result` until terminal. A user stop returns `cancelled` with the reason and `retry_allowed=false`. Keep partial work for review. Never retry a stopped task.
 
 **Automatic balancer startup.** Both delegation tools check the configured balancer before sending the task. If the local HTTP balancer is offline, the MCP process starts it and waits for readiness. It stays available while that MCP process runs. If the address is unusable or startup fails, the tool returns `needs_human`: ask the user for help and retry after the problem is resolved. No agent task runs without registration.
 
@@ -329,7 +359,7 @@ Select a delegation in the local dashboard for session IDs, progress, workspace,
 |---|---|---|
 | `A2A_LINK_CLAUDE_PERMISSION_MODE` | `acceptEdits` | Claude may edit files; other tools need the allowlist below |
 | `A2A_LINK_CLAUDE_ALLOWED_TOOLS` | tests and read-only git: `python -m pytest`, `pytest`, `python -m unittest`, `.venv` pytest, `git status/diff/log` | comma-separated Claude Code permission rules; set to an empty string for file edits only |
-| `A2A_LINK_CLAUDE_LEAN` | `1` | delegated Claude starts without user-level settings, plugins, skills and hooks; the project's `CLAUDE.md` and settings still load. Pass needed `SKILL.md` paths in the `skills` argument. Set to `0` to load the full user setup |
+| `A2A_LINK_CLAUDE_LEAN` | `1` | delegated Claude starts without user-level settings, plugins, skills and hooks; the project's `CLAUDE.md` and settings still load, and so do your own `deny` and `ask` permission rules. `PreToolUse` hooks do not run; the task log says so when you have any. Pass needed `SKILL.md` paths in the `skills` argument. Set to `0` to load the full user setup |
 | `A2A_LINK_CLAUDE_TOOLS` | `Bash,PowerShell,Read,Edit,Write,Glob,Grep` | built-in tools available to delegated Claude in lean mode |
 | `A2A_LINK_CODEX_SANDBOX` | `workspace-write` | Codex may write only inside `cwd` |
 
@@ -408,9 +438,11 @@ MIT, see [LICENSE](LICENSE).
 
 Open `http://127.0.0.1:8000/`. The dashboard, Swagger and ReDoc paths enter the same English interface. Old operation links select an API Explorer operation. Executing a write request requires confirmation. Binary transfers and custom authentication need a separate API client.
 
-Settings can also live in `$A2A_LINK_HOME/balancer.json`, for example `{"projects": {"App": "C:/Code/App"}, "read_codex_usage": true}`. That file also applies when an MCP client starts the balancer by itself; environment variables take precedence.
+Settings can also live in `$A2A_LINK_HOME/balancer.json`, for example `{"projects": {"App": "C:/Code/App"}, "read_codex_usage": true, "database": "C:/data/a2a_link.db"}`. That file also applies when an MCP client starts the balancer by itself; environment variables take precedence.
 
 Set `A2A_LINK_PROJECTS` to a JSON object mapping names to trusted absolute repository directories, for example `{"App":"C:/Code/App"}`. Only configure repositories you want every authorized dashboard viewer to see. Without configuration only this checkout is available. Repositories are read on demand. Git Graph shows up to 300 commits, local branches and cached remote references. GitHub uses the local authenticated gh CLI and a GitHub.com origin. No push or fetch runs from the graph.
+
+Git Graph lists commits newest first and shows only active branches by default: the default branch, plus branches that are not merged and had a commit within 14 days of the newest one. Older branches stay available through **Show inactive** and the branch menu; nothing is deleted from Git.
 
 Analytics use A2A task metadata, including counts from structured agent events. Agent content is not copied into analytics. Older tasks without a recorded project are matched by the working directory in their A2A task log when available. Missing attribution is shown as Unassigned. Usage windows, incidents and test jobs are system-wide. Restart MCP clients after upgrading the Python modules so they load new event counters and delivery compatibility checks.
 

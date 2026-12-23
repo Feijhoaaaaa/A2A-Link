@@ -1,5 +1,5 @@
 """Dashboard (balancer/static/dashboard.html): English UI, preserved v1/v2 sections,
-and the test-request list refreshed every 5 seconds from the list API.
+and the test-request list, fetched when the event stream reports a change.
 
 Static checks always run. Behaviour checks execute the page script under Node with a
 stubbed DOM/fetch/timers and are skipped when `node` is not installed.
@@ -64,12 +64,6 @@ def test_dashboard_preserves_existing_sections(html):
         assert needle in html, needle
 
 
-def test_dashboard_polls_the_request_list_every_five_seconds(html):
-    js = script_of(html)
-    assert "/test-requests?limit=50" in js
-    assert re.search(r"setInterval\(\s*refreshRequests\s*,\s*5000\s*\)", js)
-
-
 def test_dashboard_is_self_contained(html):
     assert not re.search(r"<script[^>]+src=", html)
     assert "<link" not in html
@@ -124,7 +118,7 @@ const sandbox = {
   navigator: {clipboard: {writeText: async value => { copied = value; }}},
   setInterval: (fn, ms) => { intervals.push({fn, ms}); return intervals.length; },
   clearInterval() {}, setTimeout: (fn) => 0, clearTimeout() {},
-  EventSource: class { constructor(url) { this.url = url; } },
+  EventSource: class { constructor(url) { this.url = url; sandbox.stream = this; } },
   fetch: async (url, opts = {}) => {
     fetches.push({url, method: opts.method || "GET"});
     const key = Object.keys(responses).find(k => url.startsWith(k));
@@ -139,6 +133,21 @@ vm.runInContext(js, sandbox);
 (async () => {
   const D = sandbox.A2ADashboard;
   const out = {intervals: intervals.map(i => ({ms: i.ms, name: i.fn.name})), fetchesAtLoad: fetches.map(f => f.url)};
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const listFetches = async (...revs) => {
+    const before = fetches.length;
+    for (const rev of revs) {
+      sandbox.stream.onmessage({data: JSON.stringify({tasks: [], usage: [], incidents: [], issues: [], test_requests_rev: rev})});
+      await settle();
+    }
+    return fetches.slice(before).filter(f => f.url === "/test-requests?limit=50").length;
+  };
+  out.streamed = {first: await listFetches("a"), same: await listFetches("a", "a", "a"), changed: await listFetches("b")};
+  const listing = responses["/test-requests?limit=50"];
+  listing.status = 500;
+  await listFetches("c");
+  listing.status = 200;
+  out.streamed.retry = await listFetches("c", "c");
   out.issueHtml = D.renderIssue(scenario.issue);
   const copyButton = {dataset: {copy: "saved-session-token"}, textContent: "Copy session ID"};
   await el("issues").listeners.click[0]({target: {closest: () => copyButton}});
@@ -149,6 +158,8 @@ vm.runInContext(js, sandbox);
   await el("issues").listeners.click[0]({target: {closest: () => fallbackButton}});
   out.fallbackCopied = fallbackCopied;
   out.fallbackFeedback = fallbackButton.textContent;
+  D.renderApprovals([{id: "p-1", project: "Shop", name: "unit", command: ["pytest", scenario.markup], directory: "", timeout_s: 60}]);
+  out.approvals = el("testApprovals").innerHTML;
   await D.refreshRequests();
   out.listHtml = el("test-requests").innerHTML;
   out.views = {};
@@ -212,7 +223,7 @@ def scenario():
     others = [request(f"req-{name}", [job(f"j-{name}", "succeeded", result=RESULT)], state="succeeded",
                       delivery=delivery(name, reason))
               for name, reason in DELIVERY_CASES]
-    return {"requests": [running, done, lost, *others], "issue": {
+    return {"markup": MARKUP, "requests": [running, done, lost, *others], "issue": {
         "issue": {"title": "Resume this", "id": "i-copy", "state": "active", "version": 1,
                   "opened_from": "claude", "goal": "continue", "cwd": "C:/repo"},
         "round": {"number": 1, "state": "active", "base_sha": SHA},
@@ -222,7 +233,8 @@ def scenario():
             "codex": {"handle": {"adapter_type": "codex", "session_id": "codex-id",
                                    "cwd": "C:/worktree", "generation": 1}},
         },
-        "messages": [], "proposals": [], "decisions": [], "generation_history": [], "integrations": [],
+        "messages": [{"participant": "codex", "message_id": "m-1", "state": "done", "prompt": "next " + MARKUP}],
+        "proposals": [], "decisions": [], "generation_history": [], "integrations": [],
     }, "responses": {
         "/test-requests?limit=50": {"status": 200, "body": {"requests": [running, done, lost]}},
         "/test-requests/": {"status": 200, "body": {
@@ -249,10 +261,10 @@ def run():
     return go
 
 
-def test_request_list_refreshes_every_five_seconds_from_the_list_api(run, tmp_path):
+def test_request_list_is_fetched_only_when_the_stream_reports_a_change(run, tmp_path):
     out = run(tmp_path)
-    assert {"ms": 5000, "name": "refreshRequests"} in out["intervals"]
-    assert "/test-requests?limit=50" in out["fetchesAtLoad"]
+    assert out["intervals"] == []
+    assert out["streamed"] == {"first": 1, "same": 0, "changed": 1, "retry": 1}
     assert "req-done" in out["listHtml"] and "req-lost" in out["listHtml"]
 
 
@@ -269,6 +281,17 @@ def test_resume_commands_use_the_saved_cli_handle_and_worktree(run, tmp_path):
     assert "codex resume --all &#39;codex-id&#39;" in html
     assert "Set-Location -LiteralPath &#39;C:/worktree/O&#39;&#39;Brien&#39;" in html
     assert "Copy session ID" in html and "Copy resume command" in html
+
+
+def test_an_issue_message_fills_exactly_the_table_columns(run, tmp_path):
+    table = run(tmp_path)["issueHtml"].split("Messages and questions")[1].split("</table>")[0]
+    assert "m-1" in table and "<img" not in table
+    assert table.count("<td") == table.count("<th>") == 5
+
+
+def test_a_waiting_test_can_be_approved_on_the_page(run, tmp_path):
+    html = run(tmp_path)["approvals"]
+    assert "Shop" in html and 'data-approval="p-1" data-do="approve"' in html and "<img" not in html
 
 
 def test_copy_session_button_uses_clipboard_and_confirms_result(run, tmp_path):
@@ -358,3 +381,16 @@ def test_delegation_drawer(html):
     assert "<th>Agent</th><th>Chat name</th><th>Project</th><th>Status</th>" in html
     for text in ("Stop agent", "Copy logs", "Estimated cost", "Chat ID", "Last 30 days"):
         assert text in html
+
+
+def test_commands_page_describes_every_available_command(html):
+    import asyncio
+    from balancer.cli import main
+    from mcp_server.server import build_server
+    page = html.split('id="commandsPage"')[1].split("</section>")[0]
+    listed = re.findall(r"<dt><code>([^<]+)</code></dt><dd>[^<]+</dd>", page)
+    terminal = {name.rsplit(" ", 1)[1] for name in listed if " " in name}
+    assert {name for name in listed if " " not in name} == {
+        tool.name for tool in asyncio.run(build_server().list_tools())}
+    assert terminal == set(main.commands)
+    assert 'href="#commandsPage"' in html

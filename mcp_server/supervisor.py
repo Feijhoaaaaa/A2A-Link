@@ -325,8 +325,9 @@ def _posix_process_start_time(pid: int) -> str:
             raise OSError("could not read OS boot time")
         return dt.datetime.fromtimestamp(boot_time + start_ticks / os.sysconf("SC_CLK_TCK"),
                                          dt.timezone.utc).isoformat(timespec="milliseconds")
+    # ps exits with 1 when the process is gone.
     result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
-                            text=True, check=True).stdout.strip()
+                            text=True).stdout.strip()
     if not result:
         raise ProcessLookupError(pid)
     parsed = dt.datetime.strptime(result, "%a %b %d %H:%M:%S %Y").replace(tzinfo=dt.timezone.utc)
@@ -361,6 +362,31 @@ def identity_matches(identity: dict[str, Any]) -> bool:
     return current["start_time"] == identity.get("start_time")
 
 
+def _only_zombies(group: int) -> bool:
+    """Whether every process left in the group has ended and only waits to be reaped by its parent.
+
+    Such a process cannot run code, but killpg still finds it. The parent may be this very
+    process, which collects the exit code later through Popen.
+    """
+    if Path("/proc/self/stat").exists():
+        states = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                raw = Path(f"/proc/{entry}/stat").read_text(encoding="utf-8", errors="replace")
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # ended while we looked
+            state, _parent, member_of = raw[raw.rfind(")") + 2:].split()[:3]
+            if int(member_of) == group:
+                states.append(state)
+    else:
+        rows = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True,
+                              check=True).stdout.splitlines()
+        states = [row.split()[1] for row in rows if len(row.split()) == 2 and int(row.split()[0]) == group]
+    return all(state[0] in "ZX" for state in states)
+
+
 def process_group_empty(identity: dict[str, Any]) -> bool:
     """Check the termination scope. Failure to inspect is an error, never empty."""
     if identity.get("host") != socket.gethostname():
@@ -379,7 +405,11 @@ def process_group_empty(identity: dict[str, Any]) -> bool:
         return True
     except PermissionError as exc:
         raise OSError("permission denied inspecting process group") from exc
-    return False
+    try:
+        # Looking twice also catches a child started while the first look was under way.
+        return _only_zombies(int(identity["group"])) and _only_zombies(int(identity["group"]))
+    except subprocess.SubprocessError as exc:
+        raise OSError(f"cannot inspect process group: {exc}") from exc
 
 
 def process_scope_empty(identity: dict[str, Any], job: "WindowsJob | None" = None) -> bool:

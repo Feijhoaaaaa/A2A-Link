@@ -13,6 +13,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from mcp_server.issue_service import IssueService
+from mcp_server.project_tests import (TestCommandError, TestStore, fetch_result, find_project,
+                                      submit)
 from mcp_server.test_snapshot import create_snapshot
 
 
@@ -113,12 +115,27 @@ class ParticipantTools:
         self.scope, self.service, self.link_home = scope, service, link_home
 
     def start_tests(self, profile: str, targets: list[str] | None = None) -> dict[str, Any]:
-        """Capture this worktree and enqueue background tests; return without waiting."""
+        """Capture this worktree and enqueue background tests; return without waiting.
+
+        profile: the name of a test the user approved for this project, or a profile
+        configured on a registered runner.
+        """
         if not isinstance(profile, str) or not profile.strip() or len(profile) > 128:
             return {"status": "error", "error": "profile must be a non-empty test profile name"}
         if targets is not None and (not isinstance(targets, list) or not targets
                                     or not all(isinstance(x, str) and x for x in targets)):
             return {"status": "error", "error": "targets must be a non-empty list of runner labels"}
+        if targets is None:
+            try:
+                project = find_project(self.scope.cwd)
+                command = TestStore(self.link_home).tests(project).get(profile)
+                if command is not None:
+                    return submit(self.service, project, profile, command,
+                                  session_ref=self.scope.session_ref)
+            except TestCommandError:
+                pass  # not a project with approved tests: use a runner profile
+            except Exception as exc:
+                return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
         selected = targets or ["windows" if os.name == "nt" else "linux"]
         snapshot_dir = self.link_home / "participant-snapshots"
         try:
@@ -136,14 +153,14 @@ class ParticipantTools:
             return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
     def get_test_request(self, request_id: str) -> dict[str, Any]:
-        """Read one request belonging to this participant scope."""
+        """Read one request this participant started: counts and failures, not the full log."""
+        def load(rid: str) -> dict[str, Any]:
+            return self.service.get_test_request(rid, issue_id=self.scope.issue_id,
+                                                 participant=self.scope.participant)
         try:
-            row = self.service.get_test_request(request_id)
+            return fetch_result(self.service, request_id, load=load)
         except Exception as exc:
             return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
-        if not isinstance(row, dict) or row.get("session_ref") != self.scope.session_ref:
-            return {"status": "error", "error": "test request is outside this participant scope"}
-        return row
 
 
 def build_participant_server(scope: ParticipantScope | None = None, *,

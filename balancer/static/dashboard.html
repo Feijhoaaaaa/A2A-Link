@@ -51,6 +51,8 @@
   .needs_human, .blocked, .failed, .lost, .partial { color: var(--bad); }
   .cancelled { color: var(--muted); }
   .pending { color: var(--warn); }
+  #testApprovals { display: grid; gap: 12px; margin-bottom: 26px; } #testApprovals[hidden] { display: none; }
+  #testApprovals h2, #testApprovals p { margin: 0; } #testApprovals h2 { font: 600 16px "Segoe UI", Arial; color: #fff; letter-spacing: 0; text-transform: none; }
   .active { color: var(--info); }
   .delivered { color: var(--accent); }
   .undeliverable { color: var(--bad); }
@@ -124,11 +126,11 @@
 <small>Workspace</small>
 <a href="#overview">Overview</a><a href="#tasksPage">Tasks &amp; logs</a><a href="#issuesPage">Issues</a>
 <small>Development</small>
-<a href="#graphPage">Git Graph</a><a href="#githubPage">GitHub</a><a href="#testsPage">Test jobs</a>
+<a href="#graphPage">Git Graph</a><a href="#githubPage">GitHub</a><a href="#testsPage">Test jobs</a><a href="#terminalPage">Terminal</a>
 <small>Monitoring</small>
 <a href="#analytics">Analytics</a><a href="#incidentsPage">Incidents</a>
 <small>Developer</small>
-<a href="#apiPage">API Explorer</a><a href="#healthPage">Diagnostics</a>
+<a href="#commandsPage">Slash commands</a><a href="#apiPage">API Explorer</a><a href="#healthPage">Diagnostics</a>
 </nav>
 <header>
   <button id="navToggle" aria-expanded="false" aria-controls="rail">Menu</button>
@@ -138,9 +140,18 @@
     <select id="projectPicker" aria-label="Project"><option value="">All projects</option></select>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
   </div>
-  <span id="conn" class="down">Connecting…</span>
+  <button id="conn" class="down" aria-haspopup="dialog" disabled>Connecting…</button>
 </header>
+<dialog id="stopDialog" aria-labelledby="stopTitle">
+  <h2 id="stopTitle">Stop A2A Link?</h2>
+  <p id="stopRunning" hidden></p>
+  <p>This dashboard goes offline. Tasks, logs and settings stay saved.</p>
+  <p>An agent starts A2A Link again when it delegates a task or runs tests through it.</p>
+  <p id="stopError" role="alert" hidden></p>
+  <div><button id="stopCancel" autofocus>Keep running</button><button id="stopConfirm" class="danger">Stop A2A Link</button></div>
+</dialog>
 <main>
+<a id="commandNotice" class="wide" href="#terminalPage" hidden><span id="commandNoticeText" role="status"></span><span aria-hidden="true">Open →</span></a>
 <section class="wide" data-page="overview analytics" id="summary"></section>
 <section class="card" data-page="overview analytics" id="activityPanel"><h2>Task activity · 7 days</h2><div id="trend"></div></section>
 <section data-page="overview analytics" class="card">
@@ -154,7 +165,8 @@
 </section>
 
 <section data-page="testsPage" class="card wide">
-  <h2>Test requests · system-wide <span class="hint muted" id="requests-state">refreshed every 5 s</span></h2>
+  <div id="testApprovals" hidden></div>
+  <h2>Test requests · system-wide <span class="hint muted" id="requests-state">updates automatically</span></h2>
   <div class="scroll"><table>
     <thead><tr><th>request</th><th>state</th><th>jobs (target · state)</th><th>snapshot</th><th>updated</th></tr></thead>
     <tbody id="test-requests" class="clickable"></tbody>
@@ -194,7 +206,55 @@
 <section data-page="analytics" class="card wide"><h2>Agent performance</h2><div id="performance" class="scroll"></div></section>
 <section data-page="graphPage" id="graphPage" class="wide" hidden><div id="graphStatus"></div><!-- graph --></section>
 <section data-page="githubPage" id="githubPage" class="wide card" hidden><h2>GitHub <button id="reloadHub">Refresh</button></h2><div id="hubRows"></div></section>
+<section data-page="terminalPage" id="terminalPage" class="card wide" hidden><!-- terminal --></section>
 <section data-page="apiPage" id="apiPage" class="wide" hidden><!-- explorer --></section>
+<section data-page="commandsPage" id="commandsPage" class="card wide" hidden><h2>Slash commands</h2>
+<p class="muted">Ask for these in plain words in a Claude or Codex chat. The agent picks the matching command, so you do not type its name or a slash.</p>
+<h3>Tests</h3><p class="muted">Run long test suites in the background and get back only counts and failures.</p>
+<dl class="commands">
+<div><dt><code>list_tests</code></dt><dd>Shows the test commands you approved for a project.</dd><dd class="say">“Which tests can you run here?”</dd></div>
+<div><dt><code>start_tests</code></dt><dd>Runs an approved test on a copy of the current code. A new command needs your approval once.</dd><dd class="say">“Run the backend tests in the background.”</dd></div>
+<div><dt><code>get_test_result</code></dt><dd>Returns the counts and only the failing tests with their place in the code.</dd><dd class="say">“Did the tests pass?”</dd></div>
+</dl>
+<h3>Delegation</h3><p class="muted">Hand a separate piece of work to the other agent.</p>
+<dl class="commands">
+<div><dt><code>delegate_to_claude</code></dt><dd>Gives a task to Claude Code, by default on its own branch.</dd><dd class="say">“Let Claude review this change.”</dd></div>
+<div><dt><code>delegate_to_codex</code></dt><dd>Gives a task to Codex, by default on its own branch.</dd><dd class="say">“Ask Codex for a second opinion.”</dd></div>
+<div><dt><code>get_delegation_result</code></dt><dd>Collects the result of a delegated task.</dd><dd class="say">“Is the delegated task finished?”</dd></div>
+<div><dt><code>get_delegation_log</code></dt><dd>Shows what the delegated agent is doing now.</dd><dd class="say">“Show me what Codex is doing.”</dd></div>
+<div><dt><code>list_delegations</code></dt><dd>Lists recent delegated tasks and their status.</dd><dd class="say">“List the recent delegations.”</dd></div>
+</dl>
+<h3>Issues</h3><p class="muted">Longer work that Claude and Codex share over several rounds.</p>
+<dl class="commands">
+<div><dt><code>open_issue</code></dt><dd>Creates an issue and a separate worktree for each agent.</dd><dd class="say">“Open an A2A issue for this feature.”</dd></div>
+<div><dt><code>get_issue_status</code></dt><dd>Shows the rounds, participants, attempts and integration.</dd><dd class="say">“What is the state of this issue?”</dd></div>
+<div><dt><code>send_issue_message</code></dt><dd>Sends the next step to one participant.</dd><dd class="say">“Send this to Codex in the issue.”</dd></div>
+<div><dt><code>get_issue_attempt</code></dt><dd>Collects the result of one participant&#x27;s turn.</dd><dd class="say">“Has Codex answered in the issue?”</dd></div>
+<div><dt><code>propose_issue_change</code></dt><dd>Records a proposal for the current round.</dd><dd class="say">“Save this as a proposal.”</dd></div>
+<div><dt><code>decide_issue</code></dt><dd>Accepts, rejects or returns a proposal, or starts a new round.</dd><dd class="say">“Accept Codex's proposal.”</dd></div>
+<div><dt><code>integrate_issue</code></dt><dd>Merges an accepted change after its tests pass.</dd><dd class="say">“Integrate the accepted change.”</dd></div>
+<div><dt><code>resolve_issue_profile</code></dt><dd>Shows which model and effort a type of task would use.</dd><dd class="say">“Which model would handle this?”</dd></div>
+<div><dt><code>replace_issue_generation</code></dt><dd>Replaces a participant&#x27;s session and hands over its context.</dd><dd class="say">“Start a fresh Codex session in this issue.”</dd></div>
+<div><dt><code>abandon_issue_message</code></dt><dd>Closes an attempt that is confirmed as stopped.</dd><dd class="say">“Close the stuck attempt.”</dd></div>
+</dl>
+<h3>Computer and updates</h3><p class="muted">Commands limited by your own rules, and updates of A2A Link.</p>
+<dl class="commands">
+<div><dt><code>ask_user_to_run</code></dt><dd>Asks you to approve a command on the Terminal page. You type logins, passwords and tokens there yourself.</dd><dd class="say">“Sign me in to GitHub.”</dd></div>
+<div><dt><code>get_user_command_result</code></dt><dd>Tells the agent whether that command finished. What you typed stays hidden.</dd><dd class="say">“Did the sign-in work?”</dd></div>
+<div><dt><code>describe_terminal_policy</code></dt><dd>Shows which commands and folders your policy allows.</dd><dd class="say">“What are you allowed to run?”</dd></div>
+<div><dt><code>run_command</code></dt><dd>Runs a command allowed by your policy. Some need your approval.</dd><dd class="say">“Run git status through A2A Link.”</dd></div>
+<div><dt><code>update_a2a_link</code></dt><dd>Installs the latest official version from GitHub.</dd><dd class="say">“Update A2A Link.”</dd></div>
+</dl>
+<h3>Terminal</h3><p class="muted">Type these yourself in PowerShell, in the A2A Link folder.</p>
+<dl class="commands terminal">
+<div><dt><code>.venv\Scripts\a2a-link start</code></dt><dd>Starts A2A Link in the background and prints its address.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link status</code></dt><dd>Lists all tasks.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link add-task</code></dt><dd>Adds a task to the queue.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link issues</code></dt><dd>Lists tasks that need you, and incidents.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link approve-test</code></dt><dd>Shows tests waiting for approval, or approves one by its ID.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link stop</code></dt><dd>Ends the A2A Link process, also when it hangs. Says “not found” when it is not running.</dd></div>
+<div><dt><code>.venv\Scripts\a2a-link update</code></dt><dd>Installs the latest official version from GitHub.</dd></div>
+</dl></section>
 <section data-page="healthPage" class="card wide" hidden><h2>System diagnostics</h2><div id="health"></div></section>
 </main>
 
@@ -342,7 +402,7 @@
       $("d-desc").textContent = t.description || "";
       $("d-workspace").textContent = t.workspace ? JSON.stringify(t.workspace,null,2) : "Unavailable";
       const stopped = t.status==="cancelled";
-      const out = stopped ? t.reason || "Stopped by user" : t.status==="done" ? t.result : t.error;
+      const out = stopped ? [t.reason || "Stopped by user", t.error].filter(Boolean).join("\n") : t.status==="done" ? t.result : t.error;
       $("d-out-wrap").style.display = out ? "" : "none";
       $("d-out-label").textContent = stopped ? "Stop reason" : t.status==="done" ? "Result" : "Error";
       $("d-out").textContent = out || "";
@@ -447,7 +507,7 @@
       const context = c.threshold_reached === true ? ' · <span class="mismatch">context ≥ 90% (manual handoff)</span>' :
         (c.used_tokens != null && c.window != null ? ` · context ${esc(c.used_tokens)} / ${esc(c.window)} (${esc(Math.round(c.used_tokens / c.window * 100))}%)` :
          (Object.prototype.hasOwnProperty.call(c, "used_tokens") ? ' · context unconfirmed' : ""));
-      return `<tr><td>${esc(m.participant)}</td><td>${esc(m.message_id)}</td><td>${esc(t.project || "Unassigned")}</td><td class="st ${esc(m.state)}">${esc(m.state)}</td>` +
+      return `<tr><td>${esc(m.participant)}</td><td>${esc(m.message_id)}</td><td class="st ${esc(m.state)}">${esc(m.state)}</td>` +
         `<td>requested: ${prof(m.requested_profile)} <span class="muted">(source: ${m.profile_source ? esc(m.profile_source) : "unresolved"})</span>` +
         `<br>confirmed: ${prof(m.confirmed_profile)}${mm}<br>${context}</td>` +
         `<td class="desc" title="${esc(m.prompt)}">${esc(m.prompt)}</td></tr>`;
@@ -487,7 +547,7 @@
   const TERMINAL = new Set(["succeeded", "failed", "cancelled", "lost"]);
   const RESOURCE_KEYS = ["parallelism", "parallelism_args", "memory_limit_mb", "timeout_s"];
   const LOG_CHUNK = 65536, LOG_VIEW_MAX = 1048576;  // read 64 KiB per call, show at most 1 MiB
-  let requests = [], selectedRequest = null, requestsError = null;
+  let requests = [], selectedRequest = null, requestsError = null, requestsRev = "";
   const openLogs = new Set(), logCache = {};
 
   const badge = s => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
@@ -635,16 +695,46 @@
     }
   }
 
+  let approvalsShown = "";
+  function renderApprovals(rows) {
+    const key = JSON.stringify(rows);
+    if (key === approvalsShown) return;
+    approvalsShown = key;
+    $("testApprovals").hidden = !rows.length;
+    $("testApprovals").innerHTML = rows.length ? "<h2>Waiting for your approval</h2>" +
+      '<p class="muted">An agent wants to add these tests. Once approved, agents can run the exact command without asking again.</p>' +
+      rows.map(t => `<article class="ask" data-state="waiting"><div class="head"><strong>${esc(t.project)} · ${esc(t.name)}</strong>` +
+        `<span>Time limit ${esc(t.timeout_s)} s</span></div><code>${esc(t.command.map(a => /^[\w@%+=:,.\/\\-]+$/.test(a) ? a : JSON.stringify(a)).join(" "))}</code>` +
+        `<small>Folder: ${esc(t.directory || "project root")}</small><div class="row"><button class="go" data-approval="${esc(t.id)}" data-do="approve">Approve</button>` +
+        `<button data-approval="${esc(t.id)}" data-do="reject">Reject</button></div><p class="bad" role="alert" hidden></p></article>`).join("") : "";
+    const link = document.querySelector('#rail a[href="#testsPage"]');
+    if (link) { if (rows.length) link.dataset.count = rows.length; else delete link.dataset.count; }
+  }
+  $("testApprovals").addEventListener("click", async e => {
+    const b = e.target.closest("[data-approval]");
+    if (!b) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/test-approvals/${encodeURIComponent(b.dataset.approval)}/${b.dataset.do}`, {method: "POST"});
+      if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+    } catch (err) {
+      const note = b.closest("article").querySelector("[role=alert]");
+      note.textContent = `Could not save your decision: ${err.message}`;
+      note.hidden = false;
+      b.disabled = false;
+    }
+  });
+
   async function refreshRequests() {
     try {
       const r = await fetch("/test-requests?limit=50");
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       requests = (await r.json()).requests || [];
       requestsError = null;
-      $("requests-state").textContent = `refreshed every 5 s · last ${new Date().toLocaleTimeString("en-US")}`;
+      $("requests-state").textContent = `updates automatically · last update ${new Date().toLocaleTimeString("en-US")}`;
     } catch (err) {
       requestsError = err.message;
-      $("requests-state").textContent = `refreshed every 5 s · last attempt failed: ${err.message}`;
+      $("requests-state").textContent = `update failed, retrying: ${err.message}`;
     }
     renderRequests();
     showRequestDetail();
@@ -678,11 +768,53 @@
 
   // --- live stream (tasks, usage, issues, incidents) -----------------------------------
   const es = new EventSource("/events");
-  es.onerror = () => { $("conn").className = "down"; $("conn").textContent = "event stream disconnected, retrying"; };
+  let running = 0, stopped = false;
+  es.onerror = () => {
+    $("conn").disabled = true; $("conn").title = "";
+    $("conn").className = "down";
+    $("conn").textContent = stopped ? "stopped" : "event stream disconnected, retrying";
+  };
+  $("conn").onclick = () => {
+    $("stopRunning").hidden = !running;
+    $("stopRunning").textContent = `${running} ${running === 1 ? "task is" : "tasks are"} still running. The result may not be saved.`;
+    $("stopError").hidden = true;
+    $("stopConfirm").disabled = false;
+    $("stopDialog").showModal();
+  };
+  $("stopCancel").onclick = () => $("stopDialog").close();
+  $("stopConfirm").onclick = async () => {
+    $("stopConfirm").disabled = true;
+    try {
+      const r = await fetch("/shutdown", {method: "POST"});
+      if (r.status === 404) throw new Error("this server started before the last update. Run Stop-A2A.ps1 once, then start it again.");
+      if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+      stopped = true;
+      $("conn").disabled = true; $("conn").title = "";
+      $("conn").className = "down"; $("conn").textContent = "stopping…";
+      $("stopDialog").close();
+    } catch (err) {
+      // fetch reports an unreachable server as a TypeError
+      $("stopError").textContent = err instanceof TypeError ? "A2A Link not found. It is not running."
+        : `Could not stop A2A Link: ${err.message}`;
+      $("stopError").hidden = false;
+      $("stopConfirm").disabled = false;
+    }
+  };
+  es.onopen = () => { stopped = false; };  // it was started again
   es.onmessage = ev => {
     const d = JSON.parse(ev.data);
+    if (stopped) return;
     $("conn").className = "live"; $("conn").textContent = "live";
+    $("conn").disabled = false; $("conn").title = "Stop A2A Link";
+    running = d.tasks.filter(runningTask).length + (d.user_commands || []).filter(c => c.state === "running").length;
     window.consoleSnapshot?.(d);
+    window.terminalSnapshot?.(d.user_commands);
+    renderApprovals(d.waiting_tests || []);
+    // The stream reports when the test-request list changed; fetch it only then.
+    if (requestsRev !== d.test_requests_rev || requestsError) {
+      requestsRev = d.test_requests_rev;
+      refreshRequests();
+    }
     tasks = window.visibleTasks ? window.visibleTasks(d.tasks) : d.tasks;
     renderTasks();
     renderIssues(window.visibleIssues ? window.visibleIssues(d.issues || []) : d.issues || []);
@@ -713,10 +845,7 @@
     }).join("");
   }
 
-  refreshRequests();
-  setInterval(refreshRequests, 5000);
-
-  window.A2ADashboard = {refreshRequests, renderRequestDetail, renderIssue, canCancel, loadJobLog};
+  window.A2ADashboard = {refreshRequests, renderRequestDetail, renderIssue, canCancel, loadJobLog, renderApprovals};
 </script>
 <!-- console -->
 </body>

@@ -8,6 +8,7 @@ whenever the agent is quiet.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -83,6 +84,28 @@ def _read_rule(path: Path) -> str:
     return f"Read(/{folder}/**)"
 
 
+def user_restrictions() -> tuple[dict, bool]:
+    """The user's own deny and ask rules, and whether they have PreToolUse hooks.
+
+    Lean mode skips the user settings, but must not lift what the user forbade there.
+    Raises ValueError when the file cannot be understood.
+    """
+    path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        permissions, hooks = data.get("permissions") or {}, data.get("hooks") or {}
+        rules = {kind: permissions[kind] for kind in ("deny", "ask") if permissions.get(kind)}
+        return rules, bool(hooks.get("PreToolUse"))
+    except FileNotFoundError:
+        return {}, False
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ValueError(f"cannot read the permission rules in {path}: {exc}") from exc
+
+
+def lean() -> bool:
+    return os.environ.get("A2A_LINK_CLAUDE_LEAN", "1") != "0"
+
+
 def claude_command(prompt: str, last_message_file: str | None = None,
                    skills: list[Path] | None = None) -> list[str]:
     cmd = ["claude", "-p", prompt,
@@ -91,9 +114,12 @@ def claude_command(prompt: str, last_message_file: str | None = None,
            "--permission-mode", os.environ.get("A2A_LINK_CLAUDE_PERMISSION_MODE", "acceptEdits"),
            # No MCP servers in the child, so it cannot call delegate_to_* again.
            "--strict-mcp-config"]
-    if os.environ.get("A2A_LINK_CLAUDE_LEAN", "1") != "0":
+    if lean():
         cmd += ["--setting-sources", "project,local", "--disable-slash-commands",
                 "--tools", os.environ.get("A2A_LINK_CLAUDE_TOOLS", DEFAULT_CLAUDE_TOOLS)]
+        rules, _ = user_restrictions()
+        if rules:
+            cmd += ["--settings", json.dumps({"permissions": rules})]
     allowed = _split(os.environ.get("A2A_LINK_CLAUDE_ALLOWED_TOOLS", DEFAULT_CLAUDE_ALLOWED_TOOLS))
     allowed += [_read_rule(path) for path in skills or []]
     if allowed:
@@ -215,6 +241,7 @@ class DelegationManager:
             return {"status": "refused", "error": "isolation must be auto, worktree or none"}
         try:
             instructions = skill_files(skills)
+            unused_hooks = agent == "claude" and lean() and user_restrictions()[1]
         except (ValueError, OSError) as exc:
             return {"status": "refused", "error": str(exc)}
         try:
@@ -256,6 +283,9 @@ class DelegationManager:
         cwd = workspace.cwd
         log.write(f"working directory: {cwd}" + (f" (worktree, branch {workspace.branch})"
                                                   if workspace.mode == "worktree" else ""))
+        if unused_hooks:
+            log.write("note: your PreToolUse hooks do not run in this lean session; "
+                      "set A2A_LINK_CLAUDE_LEAN=0 to use them")
         for warning in workspace.warnings:
             log.write(f"warning: {warning}")
 

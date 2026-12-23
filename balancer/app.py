@@ -1,6 +1,8 @@
 import asyncio
+import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -24,9 +26,12 @@ from balancer.tasklog import read_tail
 from balancer.db import get_connection, init_schema, write_tx
 from balancer.router import ProfileError, choose_agent, resolve_profile
 from balancer.test_jobs_api import TrustBoundaryMiddleware, register_test_job_routes
+from balancer.test_approvals import register_test_approvals, waiting_tests
+from balancer.user_commands import CommandDesk, register_user_commands
 from mcp_server.cli_executor import resolve_executable
 
 DEFAULT_AGENTS = ["claude", "codex"]
+ORPHAN_AFTER_S = 60  # a live worker reports about once per second
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -340,13 +345,22 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
     init_schema(conn)
     lock = threading.Lock()
 
+    desk = CommandDesk()
+    last_report: dict[str, float] = {}  # task ID -> when its worker last reported
+    stop_asked: dict[str, float] = {}
+
     @asynccontextmanager
     async def lifespan(_app):
         with write_tx(db_path) as recovery_conn:
             repo.reconcile_expired_test_job_leases(recovery_conn, repo.ts(clock()))
-        yield
+        try:
+            yield
+        finally:
+            desk.close()
 
     app = FastAPI(title="A2A_Link balancer", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.server = None  # set by balancer.serving.local_server
+    app.state.owns_process = False
     project_for = install_console(app, STATIC_DIR)
     # Only runner routes may be reached from the tailnet; everything else is direct loopback.
     app.add_middleware(TrustBoundaryMiddleware)
@@ -364,6 +378,8 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
             return JSONResponse({"error": "validation_error", "detail": "invalid request body",
                                  "errors": json.loads(json.dumps(exc.errors(), default=str))},
                                 status_code=422)
+        if request.url.path.startswith("/user-commands"):  # never echo what the user typed
+            return JSONResponse({"detail": "invalid request body"}, status_code=422)
         return await request_validation_exception_handler(request, exc)
 
     def run(fn) -> JSONResponse:
@@ -422,9 +438,30 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
         except Exception:  # the v1 dashboard data must never fail because of v2 data
             return []
 
+    def test_requests_rev() -> str | None:
+        """Changes whenever the test-request list does, so the dashboard need not poll it."""
+        try:
+            with write_tx(db_path) as c:
+                rows = (test_job_store or repo).list_test_requests(c, 50)
+            return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        except Exception:  # the task stream must never fail because of test-job data
+            return None
+
+    def settle_orphans() -> None:
+        """Finish stop requests whose worker is gone. Call with the lock held."""
+        now = time.monotonic()
+        for row in repo.list_tasks(conn, "stopping"):
+            asked = stop_asked.setdefault(row["id"], now)  # also after a server restart
+            if now - max(asked, last_report.get(row["id"], asked)) >= ORPHAN_AFTER_S:
+                conn.execute("UPDATE tasks SET error=? WHERE id=?",
+                             ("The session that ran this agent is gone. Whether the agent itself "
+                              "stopped could not be confirmed.", row["id"]))
+                record_stop(row)
+
     def snapshot() -> dict:
         usage = usage_view()
         with lock:
+            settle_orphans()
             data = {
                 "tasks": [_task_dict(r) for r in repo.list_tasks(conn)],
                 "usage": usage,
@@ -433,7 +470,10 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
         for task in data["tasks"]:
             if not task.get("project"):
                 task["project"] = project_for(task_id=task["id"])
+        data["test_requests_rev"] = test_requests_rev()
         data["issues"] = issues_view()
+        data["user_commands"] = desk.overview()
+        data["waiting_tests"] = waiting_tests()
         for item in data["issues"]:
             item["issue"]["project"] = project_for(item["issue"].get("cwd"))
         return data
@@ -512,6 +552,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
     @app.get("/tasks/{task_id}")
     def get_task(task_id: str):
         with lock:
+            settle_orphans()
             _require(task_id)
             task = _task_full(repo.get_task(conn, task_id))
         if not task.get("project"):
@@ -531,6 +572,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
     @app.post("/tasks/{task_id}/cancel")
     def stop_task(task_id: str, body: StopRequest):
         with lock:
+            settle_orphans()
             _require(task_id)
             row = repo.get_task(conn, task_id)
             if row["status"] in ("stopping", "cancelled"):
@@ -539,6 +581,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
                 raise HTTPException(409, "No active cancellable delegation")
             conn.execute("UPDATE tasks SET status='stopping',stop_reason=?,updated_at=? WHERE id=?",
                          (body.reason.strip(), repo.ts(clock()), task_id))
+            stop_asked[task_id] = time.monotonic()
             return {"status": "stopping"}
 
     def save_progress(task_id, body):
@@ -560,10 +603,16 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
     @app.post("/tasks/{task_id}/progress")
     def progress(task_id: str, body: Progress):
         with lock:
+            row = repo.get_task(conn, task_id)
+            if row and row["status"] == "cancelled":  # given up as orphaned, but the worker is back
+                return {"status": "stopping", "reason": row["stop_reason"]}
             row = save_progress(task_id, body)
+            last_report[task_id] = time.monotonic()
             return {"status": row["status"], "reason": row["stop_reason"]}
 
     def record_stop(row):
+        last_report.pop(row["id"], None)
+        stop_asked.pop(row["id"], None)
         conn.execute("UPDATE tasks SET status='cancelled',updated_at=?,"
                      "delegation=json_set(delegation,'$.partial_changes_preserved',json('true')) WHERE id=?",
                      (repo.ts(clock()), row["id"]))
@@ -761,10 +810,25 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
     # --- background test jobs ----------------------------------------------------------
     register_test_job_routes(app, db_path, store=test_job_store)
 
+    register_user_commands(app, desk)
+    register_test_approvals(app)
+
+    @app.post("/shutdown", status_code=202)
+    def shutdown():
+        """Stop this server. The database and logs stay; unfinished work is not cancelled."""
+        if app.state.server is None:
+            raise HTTPException(409, "This server can only be stopped where it was started.")
+        app.state.server.should_exit = True
+        if app.state.owns_process:  # a hung request or thread must not keep it alive
+            timer = threading.Timer(8, os._exit, [0])
+            timer.daemon = True
+            timer.start()
+        return {"status": "stopping"}
+
     @app.get("/events")
     async def events(once: bool = False):
         async def gen():
-            while True:
+            while not getattr(app.state.server, "should_exit", False):
                 yield f"data: {json.dumps(snapshot())}\n\n"
                 if once:
                     return
@@ -776,10 +840,19 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
 
 
 def _default_app() -> FastAPI:
-    return create_app(os.environ.get("A2A_LINK_DB", "a2a_link.db"))
+    return create_app(settings.database())
 
 
 if __name__ == "__main__":
-    import uvicorn
+    from balancer.serving import local_server
 
-    uvicorn.run(_default_app(), host="127.0.0.1", port=8000)
+    main_app = _default_app()
+    main_app.state.owns_process = True
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    server = local_server(main_app, host="127.0.0.1", port=port)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        raise SystemExit(3)

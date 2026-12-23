@@ -12,6 +12,9 @@ import threading
 import time
 from pathlib import Path
 
+# Written by the local test runner; lets this user's runner register without setup.
+LOCAL_REGISTRATION_FILE = "runner-registration.token"
+
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 

@@ -80,3 +80,19 @@ def test_samples_from_another_startup_context_do_not_change_the_choice(tmp_path)
                  "VALUES ('old', 'x', 'done', 'claude', ?, '2026-12-23')", (json.dumps(old),))
     again = plan(conn, "claude", "Example", request, [])
     assert (again["effort"], again["sample_count"]) == ("low", 0)
+
+
+def test_a_stop_finishes_when_the_worker_is_gone(tmp_path, monkeypatch):
+    import balancer.app as app_module
+    c = TestClient(create_app(str(tmp_path / "test.db")))
+    path = "/tasks/" + c.post("/tasks", json={"description":"x", "model_hint":"codex","selection":{}}).json()["id"]
+    c.post(path+"/claim", json={"agent":"codex"}).raise_for_status()
+    c.post(path+"/progress", json={}).raise_for_status()
+    c.post(path+"/cancel", json={"reason":"enough"}).raise_for_status()
+    assert c.get(path).json()["status"] == "stopping"
+    monkeypatch.setattr(app_module, "ORPHAN_AFTER_S", 0)
+    outcome = c.get(path).json()
+    assert outcome["status"] == "cancelled" and outcome["reason"] == "enough"
+    assert "could not be confirmed" in outcome["error"]
+    # A worker that was only unreachable must still stop its agent.
+    assert c.post(path+"/progress", json={}).json()["status"] == "stopping"
