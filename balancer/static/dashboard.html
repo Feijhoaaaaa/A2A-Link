@@ -56,6 +56,8 @@
   .active { color: var(--info); }
   .delivered { color: var(--accent); }
   .undeliverable { color: var(--bad); }
+  .outcome { min-width: 11rem; }
+  .bad-tests { display: block; margin-top: .15rem; font-size: .8rem; color: var(--bad); overflow-wrap: anywhere; }
   .chips { display: flex; flex-wrap: wrap; gap: .3rem; }
   .chip { font-size: .75rem; padding: .05rem .45rem; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
   .bar { background: #ffffff14; width: min(220px, 40vw); height: 10px; display: inline-block; vertical-align: middle; border-radius: 5px; overflow: hidden; }
@@ -168,7 +170,7 @@
   <div id="testApprovals" hidden></div>
   <h2>Test requests · system-wide <span class="hint muted" id="requests-state">updates automatically</span></h2>
   <div class="scroll"><table>
-    <thead><tr><th>request</th><th>state</th><th>jobs (target · state)</th><th>snapshot</th><th>updated</th></tr></thead>
+    <thead><tr><th>test</th><th>state</th><th>result</th><th>runs on</th><th>updated</th></tr></thead>
     <tbody id="test-requests" class="clickable"></tbody>
   </table></div>
   <section id="request-detail"></section>
@@ -554,6 +556,20 @@
 
   const badge = s => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
   const targetText = t => typeof t === "string" ? t : (t && Array.isArray(t.labels) ? t.labels.join(" + ") : JSON.stringify(t));
+  const placeText = t => t && Array.isArray(t.labels) && t.labels.includes("local") ? "this computer" : targetText(t);
+  const spent = s => s == null ? "" : s < 60 ? `${Math.round(s)} s` : `${Math.floor(Math.round(s) / 60)} min ${Math.round(s) % 60} s`;
+  const testTitle = r => r.test ? (r.test.project ? `${esc(r.test.project)} · ` : "") + `<b>${esc(r.test.name)}</b>` :
+    `<b>${esc((r.profile && r.profile.name) || "Test")}</b>`;
+  // What happened, without opening the request: counts, time and the names of failed tests.
+  function outcome(j, many) {
+    const x = j.result || {}, bad = j.failed || [];
+    const text = j.summary || (x.timed_out ? "time limit reached" : x.error) ||
+      (j.state === "lost" ? "the runner stopped before reporting a result" : j.state === "failed" ? `exit code ${x.exit_code ?? "unknown"}` : "");
+    const names = bad.slice(0, 2).join(", ") + (bad.length > 2 ? ` and ${bad.length - 2} more` : "");
+    return `<div class="outcome">${many ? `${esc(placeText(j.target))}: <span class="${esc(j.state)}">${esc(j.state)}</span> ` : ""}` +
+      `${esc([text, spent(x.duration_s)].filter(Boolean).join(" · ")) || (many ? "" : '<span class="muted">–</span>')}` +
+      `${names ? `<span class="bad-tests">${esc(names)}</span>` : ""}</div>`;
+  }
   const canCancel = req => !req.cancel_requested && req.jobs.some(j => ACTIVE.has(j.state));
   const val = v => v === null || v === undefined ? '<span class="nc">null</span>' :
     `<code>${esc(typeof v === "object" ? JSON.stringify(v) : String(v))}</code>`;
@@ -561,9 +577,9 @@
   function renderRequests() {
     $("test-requests").innerHTML = requests.map(r =>
       `<tr data-request="${esc(r.request_id)}" class="${r.request_id === selectedRequest ? "sel" : ""}">` +
-      `<td><code>${esc(r.request_id)}</code></td><td>${badge(r.state)}${r.cancel_requested ? ' <span class="muted">cancel requested</span>' : ""}</td>` +
-      `<td><div class="chips">${r.jobs.map(j => `<span class="chip">${esc(targetText(j.target))} · <span class="${esc(j.state)}">${esc(j.state)}</span></span>`).join("")}</div></td>` +
-      `<td>${sha(r.snapshot_sha256)}</td><td class="time">${esc(when(r.updated_at))}</td></tr>`).join("") ||
+      `<td title="${esc(r.request_id)}">${testTitle(r)}</td><td>${badge(r.state)}${r.cancel_requested ? ' <span class="muted">cancel requested</span>' : ""}</td>` +
+      `<td>${r.jobs.map(j => outcome(j, r.jobs.length > 1)).join("")}</td>` +
+      `<td>${esc([...new Set(r.jobs.map(j => placeText(j.target)))].join(", "))}</td><td class="time">${esc(when(r.updated_at))}</td></tr>`).join("") ||
       `<tr><td colspan="5" class="nc">${requestsError ? "request list unavailable" : "no test requests"}</td></tr>`;
   }
 
@@ -596,10 +612,11 @@
       `<dt>memory_limit_enforced</dt><dd>${val(res.memory_limit_enforced)} <span class="muted">${esc(enforcement(res.memory_limit_enforced))}</span></dd></dl>`;
   }
 
-  function renderResult(r) {
+  function renderResult(r, failed) {
     const rows = [["status", r.status], ["exit_code", r.exit_code], ["timed_out", r.timed_out], ["duration_s", r.duration_s]]
       .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${val(v)}</dd>`).join("");
     return `<h4>Result</h4><dl class="kv">${rows}</dl>` +
+      (failed && failed.length ? `<h4>Failed tests</h4><ul>${failed.map(n => `<li><code>${esc(n)}</code></li>`).join("")}</ul>` : "") +
       (r.error ? `<h4>Error</h4><pre>${esc(r.error)}</pre>` : "") +
       `<h4>stdout tail</h4>${r.stdout_tail ? `<pre>${esc(r.stdout_tail)}</pre>` : '<div class="nc">empty</div>'}` +
       `<h4>stderr tail</h4>${r.stderr_tail ? `<pre>${esc(r.stderr_tail)}</pre>` : '<div class="nc">empty</div>'}` +
@@ -624,12 +641,12 @@
       body += '<div class="note">Cancellation requested: waiting for the runner to confirm its process tree has stopped.</div>';
     }
     if (ACTIVE.has(j.state)) body += renderRequested(req.profile);
-    if (j.result) body += renderResult(j.result);
+    if (j.result) body += renderResult(j.result, j.failed);
     else if (TERMINAL.has(j.state)) body += '<div class="nc">No result was reported, so no effective resources are known.</div>';
     const open = openLogs.has(j.job_id) ? " open" : "";
     body += `<details data-log-request="${esc(req.request_id)}" data-log-job="${esc(j.job_id)}"${open}>` +
       `<summary>Log <span class="muted">${stored}</span></summary><div id="log-${esc(j.job_id)}">${renderLog(j.job_id)}</div></details>`;
-    return `<div class="job"><h3>${esc(targetText(j.target))} ${badge(j.state)}</h3>${body}</div>`;
+    return `<div class="job"><h3>Run on ${esc(placeText(j.target))} ${badge(j.state)}</h3>${body}</div>`;
   }
 
   const DELIVERY_TEXT = {
@@ -651,8 +668,8 @@
   function renderRequestDetail(req) {
     const cancel = canCancel(req) ? `<button class="danger" data-cancel="${esc(req.request_id)}">Cancel request</button>` :
       (req.cancel_requested ? '<span class="muted">cancel requested</span>' : "");
-    return `<div class="job"><h3>Request <code>${esc(req.request_id)}</code> ${badge(req.state)} ${cancel}</h3>` +
-      `<div class="meta">snapshot <code>${esc(req.snapshot_sha256)}</code><br>${renderProfile(req.profile)}<br>` +
+    return `<div class="job"><h3>${testTitle(req)} ${badge(req.state)} ${cancel}</h3>` +
+      `<div class="meta">request <code>${esc(req.request_id)}</code><br>snapshot <code>${esc(req.snapshot_sha256)}</code><br>${renderProfile(req.profile)}<br>` +
       `created ${esc(when(req.created_at))} · updated ${esc(when(req.updated_at))}</div>${renderDelivery(req.delivery)}` +
       req.jobs.map(j => renderJob(req, j)).join("") + `</div>`;
   }

@@ -377,3 +377,46 @@ def test_started_tests_name_the_command_that_waits(repo, no_submit):
     _, res = _call(build_server(), "start_tests", {"cwd": str(repo), "name": "unit", "command": COMMAND},
                    answer(True, []))
     assert _payload(res)["wait"].endswith(" wait-tests r")
+
+
+def test_the_request_list_names_the_test_and_its_failures(repo, tmp_path):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    command = project_tests.make_command(project, COMMAND)
+    store.approve(store.propose(project, "unit tests", command))
+    old = project_tests.profile_id(project.key, project.name, "unit tests",
+                                   project_tests.make_command(project, [*COMMAND, "--lf"]))
+    named = store.names([old, "Other-full-0123456789ab", "a2a-full-suite", {"argv": ["x"]}])
+    assert named == [{"project": "Shop", "name": "unit tests"}, {"project": None, "name": "Other-full"},
+                     {"project": None, "name": "a2a-full-suite"}, None]
+
+
+@pytest.mark.parametrize("last, counts", [
+    ("=== 1 failed, 2 passed, 3 warnings in 3.21s ===", "1 failed, 2 passed"),
+    ("999 passed, 8 skipped, 54 warnings in 139.07s (0:02:19)", "999 passed, 8 skipped"),  # pytest -q
+    ("      Tests  3 passed (3)", None), ("built in 3s", None)])
+def test_the_headline_reads_framed_and_quiet_pytest_output(last, counts):
+    from balancer.test_summary import headline
+    assert headline({"stdout_tail": f"..F [100%]\n{last}\n"}) == (counts, [])
+    assert headline(None) == (None, [])
+
+
+def test_the_api_lists_names_counts_and_failed_tests(repo, monkeypatch):
+    from balancer import repository
+    output = ("=== FAILURES ===\n___ test_price ___\nE   assert 1 == 2\ntest_shop.py:3: AssertionError\n"
+              "=== short test summary info ===\nFAILED test_shop.py::test_price - assert 1 == 2\n"
+              "=== 1 failed, 200 passed, 2 warnings in 3.21s ===\n")
+    stamp = "2026-12-23T10:00:00+00:00"
+    job = {"job_id": "j", "request_id": "r", "target": "windows", "state": "failed", "created_at": stamp,
+           "updated_at": stamp, "result": {"stdout_tail": output, "stderr_tail": "", "error": None}}
+    view = {"request_id": "r", "snapshot_sha256": "a" * 64, "profile": "Shop-unit-0123456789ab",
+            "targets": ["windows"], "jobs": [job, {**job, "job_id": "q", "state": "queued", "result": None}],
+            "state": "running", "created_at": stamp, "updated_at": stamp}
+    monkeypatch.setattr(repository, "list_test_requests", lambda *_a, **_k: [view])
+    client = TestClient(create_app(str(repo / "db.sqlite")), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 5000))
+    with client:
+        listed = client.get("/test-requests").json()["requests"][0]
+    assert listed["test"] == {"project": None, "name": "Shop-unit"}
+    assert listed["jobs"][0]["summary"] == "1 failed, 200 passed"
+    assert listed["jobs"][0]["failed"] == ["test_price"]
+    assert listed["jobs"][1]["summary"] is None and listed["jobs"][1]["failed"] == []

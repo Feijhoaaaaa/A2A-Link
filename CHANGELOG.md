@@ -10,6 +10,10 @@
 - `a2a-link wait-tests` ends together with started tests and prints their result, so an agent does not have to poll. `start_tests` returns the full command.
 - Optional Claude Code hook that sends whole `pytest` suites to the approved background tests.
 
+### Changed
+
+- The **Test jobs** page names the project and test of each request and shows its counts, time and failed tests. Requests run by the local runner say "this computer" instead of the runner's labels.
+
 ### Fixed
 
 - The local test runner is no longer started twice when a file time is slightly ahead of the system clock.

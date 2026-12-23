@@ -119,8 +119,11 @@ def make_command(project: Project, argv: list[str], directory: str = "",
 def profile_id(project_key: str, project_name: str, name: str, command: TestCommand) -> str:
     """Names one exact approved command; any change produces another ID."""
     digest = hashlib.sha256(json.dumps([project_key, name, command.record()]).encode()).hexdigest()[:12]
-    slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{project_name}-{name}").strip("-") or "project"
-    return f"{slug[:80]}-{digest}"
+    return f"{_slug(f'{project_name}-{name}')}-{digest}"
+
+
+def _slug(text: str) -> str:
+    return (re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-") or "project")[:80]
 
 
 class TestStore:
@@ -212,6 +215,16 @@ class TestStore:
             data = self._read()
             if data["pending"].pop(proposal, None) is not None:
                 self._write(data)
+
+    def names(self, profiles: list) -> list[dict | None]:
+        """Project and test behind each profile ID, also after the approved command changed."""
+        known = {_slug(f"{entry['name']}-{name}"): {"project": entry["name"], "name": name}
+                 for entry in self._read()["projects"].values() for name in entry["tests"]}
+        out = []
+        for profile in profiles:
+            stem = re.sub(r"-[0-9a-f]{12}$", "", profile) if isinstance(profile, str) else None
+            out.append(known.get(stem, {"project": None, "name": stem}) if stem else None)
+        return out
 
     def find(self, profile: str) -> TestCommand | None:
         for key, entry in self._read()["projects"].items():
