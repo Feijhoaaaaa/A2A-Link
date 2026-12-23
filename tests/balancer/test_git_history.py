@@ -156,8 +156,14 @@ def test_uncommitted_files_and_linked_worktree(tmp_path):
     git(repo, "mv", "a.txt", "renamed.txt")
     (repo / "b.txt").write_text("changed")
     (repo / "new ź.txt").write_text("new")
+    (repo / "folder").mkdir()
+    (repo / "folder" / "one.txt").write_text("1")
+    (repo / "folder" / "two.txt").write_text("2")
     data = git_history(str(repo))
-    assert data["dirty"] == 4  # both sides of the rename, one change, one new file
+    assert data["dirty"] == 6  # every file in a new folder counts
+    assert {c["path"]: c["status"] for c in data["changes"]} == {
+        "a.txt": "deleted", "renamed.txt": "new", "b.txt": "modified", "new ź.txt": "new",
+        "folder/one.txt": "new", "folder/two.txt": "new"}
     assert tip(data, "side")["worktree"] == "side copy"
     assert tip(data, "main")["worktree"] is None
     other = git_history(str(tmp_path / "side copy"))
@@ -172,3 +178,24 @@ def test_foreign_owner_is_explained(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "_foreign_owner", lambda path: True)
     data = git_history(str(tmp_path))
     assert data["commits"] == [] and "safe.directory" in data["error"]
+
+
+def test_uncommitted_list_is_limited_and_survives_a_slow_scan(tmp_path, monkeypatch):
+    from balancer import git_history as module
+    git(tmp_path, "init", "-b", "main")
+    commit(tmp_path, "Root")
+    (tmp_path / "folder").mkdir()
+    for i in range(3):
+        (tmp_path / "folder" / f"{i}.txt").write_text("x")
+    monkeypatch.setattr(module, "CHANGES_SHOWN", 2)
+    data = git_history(str(tmp_path))
+    assert data["dirty"] == 3 and len(data["changes"]) == 2
+    real = module._git
+
+    def slow(path, *args):
+        if "--untracked-files=all" in args:
+            raise ValueError
+        return real(path, *args)
+    monkeypatch.setattr(module, "_git", slow)
+    data = git_history(str(tmp_path))
+    assert data["dirty"] == 1 and data["changes"] == [{"path": "folder/", "status": "new"}]
