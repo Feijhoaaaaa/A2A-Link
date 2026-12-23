@@ -29,6 +29,7 @@
 - A ChatGPT review waits until a stop has finished.
 - The dashboard accepts Tailscale Serve over HTTPS. Such requests were refused with 403.
 - Delegated Codex can run commands on Windows when the Codex desktop app stored its own sandbox ports ([openai/codex#62397](https://github.com/openai/codex/issues/62397)). The sandbox stays on.
+- Delegated Claude is told which commands it may run and to run them without a wrapper such as `rtk`. Before, a wrapper made the permission rules refuse its tests.
 - A Codex task in which no command could start now ends as `failed`, not `done`.
 - Background tests work on Linux: a finished process that was not yet reaped no longer counts as running, which left jobs `lost`.
 
@@ -38,8 +39,8 @@
 
 ### Verification
 
-- Windows full suite (Python 3.12), run through A2A-Link's own background tests: **934 passed, 8 skipped, 54 warnings**.
-- Linux full suite (Ubuntu 24.04 in WSL 2, Python 3.12): **909 passed, 33 skipped, 62 warnings**.
+- Windows full suite (Python 3.12), run through A2A-Link's own background tests: **942 passed, 8 skipped, 54 warnings**.
+- Linux full suite (Ubuntu 24.04 in WSL 2, Python 3.12): **917 passed, 33 skipped, 62 warnings**.
 - The dashboard was opened from an iPhone over Tailscale Serve with HTTPS. Approving a command from the phone has not been verified.
 - macOS has not been tested.
 

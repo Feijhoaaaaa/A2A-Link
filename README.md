@@ -358,7 +358,7 @@ Select a delegation in the local dashboard for session IDs, progress, workspace,
 | Variable | Default | Effect |
 |---|---|---|
 | `A2A_LINK_CLAUDE_PERMISSION_MODE` | `acceptEdits` | Claude may edit files; other tools need the allowlist below |
-| `A2A_LINK_CLAUDE_ALLOWED_TOOLS` | tests and read-only git: `python -m pytest`, `pytest`, `python -m unittest`, `.venv` pytest, `git status/diff/log` | comma-separated Claude Code permission rules; set to an empty string for file edits only |
+| `A2A_LINK_CLAUDE_ALLOWED_TOOLS` | tests and read-only git: `python -m pytest`, `pytest`, `python -m unittest`, `.venv` pytest, `git status/diff/log` | comma-separated Claude Code permission rules; set to an empty string for file edits only. The agent is told which commands these are and to run them without a wrapper or pipe |
 | `A2A_LINK_CLAUDE_LEAN` | `1` | delegated Claude starts without user-level settings, plugins, skills and hooks; the project's `CLAUDE.md` and settings still load, and so do your own `deny` and `ask` permission rules. `PreToolUse` hooks do not run; the task log says so when you have any. Pass needed `SKILL.md` paths in the `skills` argument. Set to `0` to load the full user setup |
 | `A2A_LINK_CLAUDE_TOOLS` | `Bash,PowerShell,Read,Edit,Write,Glob,Grep` | built-in tools available to delegated Claude in lean mode |
 | `A2A_LINK_CODEX_SANDBOX` | `workspace-write` | Codex may write only inside `cwd` |

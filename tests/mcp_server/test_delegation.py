@@ -111,6 +111,31 @@ def test_prompt_preamble_carries_context(monkeypatch, tmp_path):
     assert d.wrap_prompt("fix bug", str(tmp_path)) == "fix bug"
 
 
+def test_claude_is_told_which_commands_it_may_run(monkeypatch, tmp_path):
+    for name in ("A2A_LINK_DELEGATE_PREAMBLE", "A2A_LINK_CLAUDE_PERMISSION_MODE", "A2A_LINK_CLAUDE_ALLOWED_TOOLS"):
+        monkeypatch.delenv(name, raising=False)
+    wrapped = d.wrap_prompt("fix bug", str(tmp_path), agent="claude")
+    assert "no wrapper such as rtk" in wrapped and wrapped.endswith("fix bug")
+    assert wrapped.count("`python -m unittest`") == 1  # listed once, not per tool
+    assert "rtk" not in d.wrap_prompt("fix bug", str(tmp_path), agent="codex")
+
+
+@pytest.mark.parametrize("allowed, mode, expected", [
+    ("Bash(rtk pytest:*), Read(//c/x/**)", None, "`rtk pytest`"),
+    ("Bash(git diff)", None, "`git diff`"),
+    ("", None, None), ("Bash", None, None), ("Bash(*)", None, None), ("Read", None, None),
+    ("Bash(git diff:*)", "bypassPermissions", None),
+])
+def test_command_note_follows_the_configured_rules(monkeypatch, allowed, mode, expected):
+    monkeypatch.setenv("A2A_LINK_CLAUDE_ALLOWED_TOOLS", allowed)
+    if mode:
+        monkeypatch.setenv("A2A_LINK_CLAUDE_PERMISSION_MODE", mode)
+    else:
+        monkeypatch.delenv("A2A_LINK_CLAUDE_PERMISSION_MODE", raising=False)
+    note = d.commands_note()
+    assert (expected in note and "Read" not in note) if expected else note == ""
+
+
 def test_old_database_gets_result_column(tmp_path):
     path = str(tmp_path / "old.db")
     conn = get_connection(path)

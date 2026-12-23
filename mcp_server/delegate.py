@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -167,10 +168,30 @@ WORKTREE_NOTE = ("You are in an isolated git worktree on branch {branch}. Your c
                  "automatically when you finish; do not commit, push or switch branches yourself.\n")
 
 
-def wrap_prompt(prompt: str, cwd: str, branch: str | None = None) -> str:
+# A user's instructions may ask for a wrapper such as rtk; the permission rules would then refuse the command.
+COMMANDS_NOTE = ("Only these commands may run here, with any arguments: {commands}. Start each one exactly as "
+                 "listed and run it alone: no wrapper such as rtk, no pipe, redirect or chaining, even if "
+                 "other instructions ask for it. Anything else is refused.\n")
+
+
+def commands_note() -> str:
+    """Tell delegated Claude which commands its permission rules accept."""
+    if os.environ.get("A2A_LINK_CLAUDE_PERMISSION_MODE", "acceptEdits") != "acceptEdits":
+        return ""
+    rules = _split(os.environ.get("A2A_LINK_CLAUDE_ALLOWED_TOOLS", DEFAULT_CLAUDE_ALLOWED_TOOLS))
+    found = [re.fullmatch(r"(Bash|PowerShell)(?:\((.+?)(?::\*)?\))?", rule) for rule in rules]
+    if any(m and m.group(2) in (None, "*") for m in found):  # every command is allowed
+        return ""
+    commands = dict.fromkeys(m.group(2) for m in found if m)
+    return COMMANDS_NOTE.format(commands=", ".join(f"`{c}`" for c in commands)) if commands else ""
+
+
+def wrap_prompt(prompt: str, cwd: str, branch: str | None = None, agent: str | None = None) -> str:
     if os.environ.get("A2A_LINK_DELEGATE_PREAMBLE", "1") == "0":
         return prompt
     note = WORKTREE_NOTE.format(branch=branch) if branch else ""
+    if agent == "claude":
+        note += commands_note()
     return PREAMBLE.format(cwd=cwd, prompt=note + prompt)
 
 
@@ -304,7 +325,7 @@ class DelegationManager:
         if instructions:
             prompt = SKILLS_NOTE.format(paths="\n".join(map(str, instructions))) + prompt
         options = {"skills": instructions} if instructions and agent == "claude" else {}
-        command = AGENT_COMMANDS[agent](wrap_prompt(prompt, cwd, workspace.branch), last_msg, **options)
+        command = AGENT_COMMANDS[agent](wrap_prompt(prompt, cwd, workspace.branch, agent), last_msg, **options)
         if command[0] == agent:
             flags = ["--model", meta["model"]]
             if agent == "codex":
