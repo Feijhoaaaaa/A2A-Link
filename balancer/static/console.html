@@ -171,7 +171,13 @@ async function route(){
  const data=await request("/projects/"+encodeURIComponent(picker.value)+(key==="graphPage"?"/git":"/github"));
  if(id!==version)return;
  target.textContent="";
- if(key==="graphPage"){$("gitTimeline").hidden=false;window.showGraph(data);return}
+ if(key==="graphPage"){$("gitTimeline").hidden=false;window.showGraph(data,async()=>{
+  const answer=await fetch("/projects/"+encodeURIComponent(picker.value)+"/git/refresh",{method:"POST"});
+  const fresh=await answer.json().catch(()=>({}));
+  if(id!==version)return null;
+  if(!answer.ok)throw Error(typeof fresh.detail==="string"?fresh.detail:"Refresh failed ("+answer.status+")");
+  return fresh;
+ });return}
  target.innerHTML='<strong>'+esc(data.repo)+'</strong>'+[["commits","Default branch commits"],["prs","Pull requests"],["issues","Issues"],["runs","Workflow runs"]].map(([k,label])=>'<h3>'+label+'</h3>'+(data[k].map(r=>'<a target="_blank" rel="noopener noreferrer" href="'+esc(r.url)+'"><span>'+esc(r.title||r.displayTitle)+'</span><code>'+esc(r.sha?.slice(0,8)||r.conclusion||r.state||r.status)+'</code></a>').join("")||"No records")).join("");
  }catch(e){if(id===version)target.textContent=e.message}
 }

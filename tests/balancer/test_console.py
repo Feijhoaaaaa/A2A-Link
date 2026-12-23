@@ -91,3 +91,35 @@ def test_settings_file_applies_without_environment(_isolated_a2a_home, tmp_path,
     assert settings.read_codex_usage() is True
     monkeypatch.setenv("A2A_LINK_READ_CODEX_USAGE", "0")
     assert settings.read_codex_usage() is False
+
+
+def test_any_repository_added_without_restart(_isolated_a2a_home, tmp_path, monkeypatch):
+    import json
+    import subprocess
+    from click.testing import CliRunner
+    from balancer import tasklog
+    from balancer.cli import main
+    monkeypatch.delenv("A2A_LINK_PROJECTS", raising=False)
+    tasklog.home().mkdir(parents=True, exist_ok=True)
+    config = tasklog.home() / "balancer.json"
+    config.write_text(json.dumps({"projects": {"First": str(tmp_path)}, "read_codex_usage": True}))
+    repo = tmp_path / "Żółty projekt"
+    (repo / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    run = lambda *args: CliRunner().invoke(main, ["add-project", *map(str, args)])
+    with TestClient(create_app(str(tmp_path / "s.db"))) as client:
+        assert run(repo / "src").exit_code == 0
+        assert client.get("/projects").json()["projects"] == ["First", "Żółty projekt"]
+        assert client.get("/projects/Żółty projekt/git").status_code == 200
+        saved = json.loads(config.read_text(encoding="utf-8"))
+        assert saved["read_codex_usage"] is True
+        assert saved["projects"]["Żółty projekt"] == repo.resolve().as_posix()
+        assert run(repo).exit_code == 0  # already present
+        assert run(repo, "--name", "First").exit_code != 0  # never repoints a project
+        assert run(repo, "--name", "a/b").exit_code != 0
+        assert run(tmp_path).exit_code != 0  # not a repository
+        assert json.loads(config.read_text(encoding="utf-8")) == saved
+        config.write_text("{broken")
+        assert client.get("/projects").json()["projects"] == ["First", "Żółty projekt"]
+    monkeypatch.setenv("A2A_LINK_PROJECTS", "{}")
+    assert "A2A_LINK_PROJECTS" in run(repo).output

@@ -28,16 +28,23 @@ def recorded_directory(path):
 
 def install_console(app, static):
     default = {"A2A Link": str(static.parent.parent)}
-    projects = settings.projects() or default
-    if not isinstance(projects, dict) or not all(
-        name and "/" not in name and name not in (".", "..", "Unassigned")
-        and isinstance(path, str) and Path(path).is_absolute()
-        and not path.startswith(("//", chr(92)*2))
-        for name, path in projects.items()
-    ):
-        raise ValueError("A2A_LINK_PROJECTS must map project names to absolute local directories")
-    roots = sorted(((Path(os.path.normpath(p)), n) for n, p in projects.items()),
-                   key=lambda item: len(item[0].parts), reverse=True)
+    projects, roots = {}, []
+
+    def load():
+        nonlocal projects, roots
+        found = settings.projects() or default
+        if not isinstance(found, dict) or not all(
+            name and "/" not in name and name not in (".", "..", "Unassigned")
+            and isinstance(path, str) and Path(path).is_absolute()
+            and not path.startswith(("//", chr(92)*2))
+            for name, path in found.items()
+        ):
+            raise ValueError("A2A_LINK_PROJECTS must map project names to absolute local directories")
+        projects = found
+        roots = sorted(((Path(os.path.normpath(p)), n) for n, p in found.items()),
+                       key=lambda item: len(item[0].parts), reverse=True)
+
+    load()
 
     def project_for(source=None, *, task_id=None):
         if task_id:
@@ -66,11 +73,25 @@ def install_console(app, static):
 
     @app.get("/projects")
     def list_projects():
+        try:
+            load()  # projects added since the start
+        except (OSError, ValueError):
+            pass  # keep the last valid list while the file is broken
         return {"projects": list(projects)}
 
     @app.get("/projects/{name}/git")
     def history(name: str):
         return git_history(checkout(name))
+
+    @app.post("/projects/{name}/git/refresh")
+    def refresh_history(name: str):
+        from balancer.git_refresh import refresh
+        path = checkout(name)
+        try:
+            refresh(path)
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return git_history(path)
 
     @app.get("/projects/{name}/github")
     def github(name: str):

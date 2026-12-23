@@ -101,3 +101,74 @@ def test_branch_tips_name_the_default_and_current_branch(tmp_path):
     assert tips["work"]["sha"] == root and datetime.fromisoformat(tips["work"]["date"]).tzinfo
     git(tmp_path, "checkout", "--detach")
     assert git_history(str(tmp_path))["current"] == ""
+
+
+def commit(path, title):
+    git(path, "commit", "--allow-empty", "-m", title)
+    return git(path, "rev-parse", "HEAD")
+
+
+def tip(data, name):
+    return next(t for t in data["tips"] if t["name"] == name)
+
+
+def test_local_branches_compared_with_github(tmp_path):
+    git(tmp_path, "init", "-b", "develop")
+    root = commit(tmp_path, "Root")
+    shared = commit(tmp_path, "Shared")
+    git(tmp_path, "update-ref", "refs/remotes/origin/develop", shared)
+    git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+    git(tmp_path, "branch", "behind", root)
+    git(tmp_path, "update-ref", "refs/remotes/origin/behind", shared)
+    git(tmp_path, "checkout", "-b", "local-only", root)
+    commit(tmp_path, "Mine")
+    git(tmp_path, "checkout", "-b", "diverged")
+    commit(tmp_path, "Mine too")
+    git(tmp_path, "update-ref", "refs/remotes/origin/diverged", shared)
+    data = git_history(str(tmp_path))
+    assert data["default"] == "origin/develop"
+    assert {t["name"]: t["compare"] for t in data["tips"] if not t["remote"]} == {
+        "develop": {"base": "origin/develop", "ahead": 0, "behind": 0},
+        "behind": {"base": "origin/behind", "ahead": 0, "behind": 1},
+        "local-only": {"base": "origin/develop", "ahead": 1, "behind": 1},
+        "diverged": {"base": "origin/diverged", "ahead": 2, "behind": 1},
+    }
+
+
+def test_repository_without_github_has_no_comparison(tmp_path):
+    git(tmp_path, "init", "-b", "trunk")
+    commit(tmp_path, "Root")
+    data = git_history(str(tmp_path))
+    assert tip(data, "trunk")["compare"] is None
+    assert data["fetched"] is None
+
+
+def test_uncommitted_files_and_linked_worktree(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    (repo / "a.txt").write_text("a")
+    (repo / "b.txt").write_text("b")
+    git(repo, "add", ".")
+    commit(repo, "Root")
+    assert git_history(str(repo))["dirty"] == 0
+    git(repo, "worktree", "add", "-b", "side", str(tmp_path / "side copy"))
+    git(repo, "mv", "a.txt", "renamed.txt")
+    (repo / "b.txt").write_text("changed")
+    (repo / "new ź.txt").write_text("new")
+    data = git_history(str(repo))
+    assert data["dirty"] == 4  # both sides of the rename, one change, one new file
+    assert tip(data, "side")["worktree"] == "side copy"
+    assert tip(data, "main")["worktree"] is None
+    other = git_history(str(tmp_path / "side copy"))
+    assert other["dirty"] == 0 and tip(other, "main")["worktree"] == "repo"
+
+
+def test_foreign_owner_is_explained(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-b", "main")
+    commit(tmp_path, "Root")
+    from balancer import git_history as module
+    monkeypatch.setattr(module, "_git", lambda *a: (_ for _ in ()).throw(ValueError()))
+    monkeypatch.setattr(module, "_foreign_owner", lambda path: True)
+    data = git_history(str(tmp_path))
+    assert data["commits"] == [] and "safe.directory" in data["error"]
