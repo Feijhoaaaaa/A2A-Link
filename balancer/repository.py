@@ -62,16 +62,20 @@ def list_tasks(conn: sqlite3.Connection, status: str | None = None) -> list[sqli
 
 def report_usage(conn: sqlite3.Connection, agent: str, pct_used: float | None = None,
                  window_started_at: str | None = None, weekly_pct_used: float | None = None,
-                 weekly_resets_at: float | None = None) -> None:
+                 weekly_resets_at: float | None = None, now: float | None = None) -> None:
     conn.execute(
-        "INSERT INTO usage (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at)"
-        " VALUES (?, ?, ?, ?, ?)"
+        "INSERT INTO usage (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at,"
+        " updated_at, weekly_updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(agent) DO UPDATE SET"
         " pct_used=COALESCE(excluded.pct_used, usage.pct_used),"
         " window_started_at=COALESCE(excluded.window_started_at, usage.window_started_at),"
         " weekly_pct_used=COALESCE(excluded.weekly_pct_used, usage.weekly_pct_used),"
-        " weekly_resets_at=COALESCE(excluded.weekly_resets_at, usage.weekly_resets_at)",
-        (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at),
+        " weekly_resets_at=COALESCE(excluded.weekly_resets_at, usage.weekly_resets_at),"
+        " updated_at=COALESCE(excluded.updated_at, usage.updated_at),"
+        " weekly_updated_at=COALESCE(excluded.weekly_updated_at, usage.weekly_updated_at)",
+        (agent, window_started_at, pct_used, weekly_pct_used, weekly_resets_at,
+         now if pct_used is not None else None, now if weekly_pct_used is not None else None),
     )
 
 

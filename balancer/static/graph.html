@@ -1,0 +1,361 @@
+<div id="gitTimeline"></div>
+<template id="gitTimelineMarkup">
+<style>
+:host{display:block;min-width:0;color:#fff;--lime:#d4ff00;--border:#262626;--mono:Consolas,'Courier New',monospace;font:14px 'Segoe UI',Arial,sans-serif;color-scheme:dark;container-type:inline-size}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+.panel{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#0d0d0d}
+.toolbar,.nav,.legend,.side,.stats,.file,.zoom{display:flex;gap:10px;align-items:center}
+.toolbar{padding:12px 14px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
+button,select{min-height:34px;background:#121212;color:#eee;border:1px solid #363636;border-radius:5px;font:13px 'Segoe UI',Arial,sans-serif;padding:6px 11px;cursor:pointer}
+select{max-width:min(38%,320px);min-width:0}
+button:hover,select:hover,summary:hover{background:#242424}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--lime);outline-offset:-2px}
+.push{margin-left:auto}
+.zoom{gap:0}
+.zoom button{font:18px var(--mono);border-radius:0 4px 4px 0}
+.zoom button:first-child{border-radius:4px 0 0 4px}
+output{font:12px/32px var(--mono);border-block:1px solid #363636;padding:0 9px}
+#head{background:var(--lime);border-color:var(--lime);color:#000;font:bold 13px var(--mono)}
+#head:hover{background:#ebff86}
+#board{display:grid;grid-template-columns:clamp(112px,20%,215px) minmax(0,1fr);background:#090909;max-height:430px;overflow-y:auto;scrollbar-color:#555 #111}
+#names{border-right:1px solid #292929;min-width:0;background:#111}
+.side{height:68px;padding:0 13px;border-bottom:1px solid #202020;font:12px var(--mono)}
+.side span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.side i{flex:none;width:9px;height:9px;border-radius:50%}
+small{font:11px var(--mono);text-transform:uppercase;letter-spacing:1px;color:#aaa}
+#names small{display:block;height:42px;padding:14px 12px;border-bottom:1px solid #292929}
+#view{cursor:grab;overflow-x:auto;scrollbar-width:none;user-select:none;touch-action:pan-y}
+#view.drag{cursor:grabbing}
+#graph{display:block;font:12px var(--mono)}
+.node{cursor:pointer;outline:none}
+.node:hover .halo,.node:focus-visible .halo{opacity:.8}
+.nav{padding:9px 13px;border-top:1px solid var(--border);font:12px var(--mono);color:#aaa}
+.nav button{font-size:16px;padding:0 9px;min-height:28px}
+#map{flex:1;min-width:0;height:40px;cursor:ew-resize;touch-action:none;background:#050505;border:1px solid #272727;border-radius:4px}
+.legend{gap:18px;margin:12px 0;color:#aaa;font-size:12px;flex-wrap:wrap}
+.legend b{color:#fff;font-size:16px;margin-right:4px}
+.hint,#status{color:#aaa;font-size:12px}
+#status{padding:24px;line-height:1.6}
+#history{max-height:520px;overflow:auto;scrollbar-color:#454545 #111;position:relative;overflow-anchor:none}
+details+details{border-top:1px solid var(--border)}
+summary{display:flex;align-items:center;gap:14px;padding:14px 18px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:before{content:'';border:solid #aaa;border-width:0 2px 2px 0;width:6px;height:6px;transform:rotate(-45deg);flex:none}
+details[open] summary:before{transform:rotate(45deg)}
+.current{box-shadow:inset 3px 0 var(--lime)}
+.current summary{background:#d4ff0009}
+code{font:13px var(--mono);color:var(--lime)}
+strong,article,.badge,.file span:first-child{overflow-wrap:anywhere;min-width:0}
+.badge{font:12px var(--mono);background:#202020;border-radius:4px;padding:5px 8px;max-width:35%}
+.body{display:grid;grid-template-columns:1.15fr 1fr;border-top:1px solid var(--border)}
+article{padding:18px 22px}
+article+article{border-left:1px solid var(--border)}
+p{white-space:pre-wrap;line-height:1.55;margin:0 0 15px;color:#ddd}
+.meta{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.meta div{min-width:0}
+.meta small{display:block;margin-bottom:5px}
+.meta button{margin:0 5px 4px 0;font:12px var(--mono);padding:4px 7px;min-height:28px}
+.file{font:13px var(--mono);border-bottom:1px solid #262626;padding:12px 0}
+.file:last-child{border:0}
+.add{color:#97db8c}.del{color:#ff7373}
+@container(max-width:760px){
+.body{grid-template-columns:1fr}article+article{border:0;border-top:1px solid var(--border)}
+.hint,.nav span{display:none}.side{padding:0 7px;font-size:11px;gap:6px}.nav,.toolbar{padding:8px;gap:6px}
+}
+@container(max-width:560px){
+select{width:100%;max-width:100%}.zoom{margin-left:0}.toolbar button{padding-inline:7px}
+.legend{gap:10px}.legend b{margin:0}.legend span{font-size:11px}
+summary{display:grid;grid-template-columns:12px auto 1fr;gap:8px;padding:12px}
+strong{grid-row:2;grid-column:2/4}.badge{max-width:100%}
+article{padding:14px}.file,.meta{font-size:12px}.meta{grid-template-columns:1fr}
+}
+</style>
+<div id="status" class="panel" role="status">Loading Git history…</div>
+<div id="content" hidden>
+  <div class="panel">
+    <div class="toolbar">
+      <select id="branch" aria-label="Filter history by branch"></select>
+      <span class="hint" id="count"></span>
+      <div class="zoom push">
+        <button id="minus" aria-label="Zoom out">−</button>
+        <output id="zoom">100%</output>
+        <button id="plus" aria-label="Zoom in">+</button>
+      </div>
+      <button id="fit">Fit history</button>
+      <button id="head">HEAD →</button>
+    </div>
+    <div id="board">
+      <div id="names"></div>
+      <div id="view" tabindex="0" aria-label="Git timeline. Drag or use arrow keys to pan.">
+        <svg id="graph" role="group" aria-label="Commit graph"></svg>
+      </div>
+    </div>
+    <div class="nav">
+      <button id="prev" aria-label="Earlier commits">←</button><span>Older</span>
+      <svg id="map" preserveAspectRatio="none" aria-label="Timeline overview"></svg>
+      <span>Newer</span><button id="next" aria-label="Later commits">→</button>
+    </div>
+  </div>
+  <div class="legend">
+    <span><b>●</b> Commit</span><span><b>◉</b> Merge</span>
+    <span title="Not reachable from a locally tracked remote branch"><b>◇</b> Local only</span>
+    <span class="hint push">Drag to pan · Select a commit for details</span>
+  </div>
+  <div class="panel">
+    <div class="toolbar">
+      <b>Commits <small id="total"></small></b>
+      <button id="expand" class="push">Expand all</button>
+      <button id="collapse">Collapse all</button>
+    </div>
+    <div id="history"></div>
+  </div>
+</div>
+</template>
+<script>
+(() => {
+  const root = document.getElementById('gitTimeline').attachShadow({mode:'open'});
+  root.append(document.getElementById('gitTimelineMarkup').content.cloneNode(true));
+  const $ = id => root.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+  const short = sha => esc(sha.slice(0,7));
+  const palette = ['#d4ff00','#63adff','#ffb547','#b899ff','#ff6464','#55dfcb','#ef95de'];
+  const color = lane => palette[lane % palette.length];
+  const view = $('view');
+  let data, nodes, lanes, index, active, width, drag, moved, step = 79;
+  const x = i => 56 + i * step;
+  const y = lane => 76 + 68 * lane;
+  const fitStep = () => Math.min(79, Math.max(.25,(view.clientWidth - 116) / Math.max(1,nodes.length - 1)));
+
+  // Follow first-parent chains, reserving the primary lane before side branches.
+  // Unlabelled merge parents get their own lane instead of a guessed branch name.
+  function topology(commits, branches, head, branch = '') {
+    const byId = new Map(commits.map(c => [c.sha,c]));
+    const included = new Set();
+    if (branch) {
+      const pending = [branches[branch]];
+      while (pending.length) {
+        const sha = pending.pop();
+        if (included.has(sha) || !byId.has(sha)) continue;
+        included.add(sha);
+        pending.push(...byId.get(sha).parents);
+      }
+    }
+    const nodes = commits.filter(c => !branch || included.has(c.sha)).map(c => ({...c})).reverse();
+    const index = new Map(nodes.map((n,i) => [n.sha,i]));
+    const lanes = [];
+    function trace(sha, name) {
+      let node = nodes[index.get(sha)];
+      if (!node || node.lane !== undefined) return;
+      const lane = lanes.push(name) - 1;
+      while (node && node.lane === undefined) {
+        node.lane = lane;
+        node = nodes[index.get(node.parents[0])];
+      }
+    }
+    const refs = Object.entries(branches);
+    if (branch) trace(branches[branch],branch);
+    for (const [name,sha] of refs) if (/^(main|master|origin\/(main|master))$/.test(name)) trace(sha,name);
+    trace(head,refs.find(([,sha]) => sha === head)?.[0] || 'HEAD');
+    for (const [name,sha] of refs) trace(sha,name);
+    for (let i=nodes.length-1;i>=0;i--) {
+      const node = nodes[i];
+      trace(node.sha,node.refs?.[0] || node.sha.slice(0,7));
+      node.sources = node.parents.map(p => index.get(p)).filter(Number.isInteger);
+    }
+    return {nodes,lanes,index};
+  }
+  function controls() {
+    const refs = Object.entries(data.branches);
+    const available = new Set(data.commits.map(c=>c.sha));
+    $('branch').replaceChildren(new Option('All branches',''));
+    for (const [name,sha] of refs) {
+      const option = new Option(name,name);
+      option.disabled = !available.has(sha);
+      $('branch').append(option);
+    }
+    $('head').disabled = !available.has(data.head);
+  }
+
+  function build() {
+    const {commits,branches,head} = data, branch = $('branch').value;
+    ({nodes,lanes,index} = topology(commits,branches,head,branch));
+    active = index.get(branch ? branches[branch] : head) ?? nodes.length-1;
+    $('names').innerHTML = '<small>Git lanes</small>' + lanes.map((name,i) =>
+      `<div class="side" title="${esc(name)}"><i style="background:${color(i)}"></i><span>${esc(name)}</span></div>`).join('');
+    $('total').textContent = nodes.length;
+    $('count').textContent = `${nodes.length} of ${commits.length} loaded commits`;
+    $('history').innerHTML = nodes.map((n,i) => `<details data-index="${i}">
+      <summary><code>${short(n.sha)}</code><strong>${esc(n.title || '(No subject)')}</strong>
+      <span class="badge push" style="color:${color(n.lane)}">${esc(n.refs?.join(', ') || lanes[n.lane])}</span></summary>
+    </details>`).reverse().join('');
+    render();
+    select(active,true);
+  }
+
+  function render() {
+    const height=42+lanes.length*68;
+    width=Math.max(view.clientWidth,x(nodes.length-1)+60);
+    $('graph').setAttribute('width',width);
+    $('graph').setAttribute('height',height);
+    $('zoom').value=Math.round(step/79*100)+'%';
+    $('minus').disabled=step<=fitStep();
+    $('plus').disabled=step>=151;
+    let grid='',paths='',dots='',mini='',previous=-Infinity;
+    for (let l=0;l<lanes.length;l++) grid+=`<path d="M0 ${y(l)+34}H${width}" stroke="#202020"/>`;
+    nodes.forEach((n,i)=>{
+      const X=x(i),Y=y(n.lane),c=color(n.lane),merge=n.parents.length>1;
+      const day = n.date?.slice(0,10) || '';
+      if (X-previous>99 && (i===0 || day!==nodes[i-1].date?.slice(0,10))) {
+        grid+=`<path d="M${X-40} 0V${height}" stroke="#262626" stroke-dasharray="3 5"/>
+          <text x="${X-32}" y="26" fill="#aaa">${esc(day)}</text>`;
+        previous=X;
+      }
+      n.sources.forEach(p=>{
+        const src=nodes[p],a=x(p),b=y(src.lane),into=n.parents[0]!==src.sha;
+        const from=into?Math.max(a,X-step):a,to=into?X:Math.min(X,a+step),mid=(from+to)/2;
+        const d=`M${a} ${b}H${from} C${mid} ${b} ${mid} ${Y} ${to} ${Y}H${X}`;
+        const path=`<path d="${d}" stroke="${into?color(src.lane):c}" fill="none" stroke-width="3"/>`;
+        paths+=path;
+        mini+=path.replace('width="3"','width="9"');
+      });
+      const title=short(n.sha)+' · '+esc(n.title);
+      const mark=n.pushed?'<circle r="7" stroke="#090909" stroke-width="2.5" fill="'+c+'"/>':
+        '<path d="M0 -8L8 0 0 8 -8 0Z" fill="#090909" stroke="'+c+'" stroke-width="2.5"/>';
+      dots+=`<g class="node" data-index="${i}" role="button" tabindex="0" aria-label="${title}" transform="translate(${X} ${Y})">
+        <title>${title}</title><circle r="${Math.min(16,step/2)}" fill="transparent"/>
+        <circle class="halo" r="13" fill="${c}" fill-opacity=".17" stroke="${c}" opacity="${active===i?1:0}"/>
+        ${step<16?`<circle r="${Math.max(1.5,step*.42)}" fill="${c}"/>`:mark}
+        ${merge?'<circle r="4" fill="#090909" stroke="white" stroke-width="2"/>':''}
+        ${step>=59 || active===i&&step>=18?`<text y="26" stroke="#090909" stroke-width="3" paint-order="stroke" fill="${i===active?c:'#aaa'}" text-anchor="middle" font-size="11">${short(n.sha)}</text>`:''}
+        ${n.sha===data.head?'<rect x="-26" y="-32" width="52" height="18" rx="3" fill="#d4ff00"/><text fill="black" font-weight="bold" text-anchor="middle" y="-19" font-size="11">HEAD</text>':''}
+      </g>`;
+    });
+    $('graph').innerHTML=grid+`<path d="M0 42H${width}" stroke="#262626"/>`+paths+dots;
+    $('map').setAttribute('viewBox',`0 0 ${width} ${height}`);
+    $('map').innerHTML=mini+`<rect id="window" y="2" height="${height-4}" fill="#ffffff0c" stroke="#aaa" vector-effect="non-scaling-stroke" rx="4"/>`;
+    sync();
+  }
+
+  function sync() {
+    if (!$('window')) return;
+    $('window').setAttribute('x',view.scrollLeft);
+    $('window').setAttribute('width',view.clientWidth);
+    $('prev').disabled=view.scrollLeft<1;
+    $('next').disabled=view.scrollLeft+view.clientWidth>=width-1;
+  }
+  function populate(item) {
+    if (item.children.length>1) return;
+    const n=nodes[item.dataset.index], files=n.files || [];
+    const sum=k=>files.reduce((s,f)=>s+(Number(f[k])||0),0);
+    const parents=n.parents.map(p=>index.has(p)?
+      `<button data-parent="${index.get(p)}">${short(p)}</button>`:short(p)).join(' ');
+    const rows=files.map(f=>`<div class="file"><span>${esc(f.path)}</span>
+      ${f.added==null || f.deleted==null?'<small class="push">Binary</small>':
+      `<span class="add push">+${esc(f.added)}</span><span class="del">−${esc(f.deleted)}</span>`}
+    </div>`).join('');
+    item.insertAdjacentHTML('beforeend',`<div class="body">
+      <article>${n.body?`<p>${esc(n.body)}</p>`:''}
+        <p><code>${esc(n.sha)}</code></p>
+        <div class="meta"><div><small>Author</small>${esc(n.author)}</div><div><small>Author date</small>${esc(n.date)}</div>
+          <div><small>Remote tracking</small>${n.pushed?'On a tracked remote branch':'No matching remote ref'}</div>
+          <div><small>Parents</small>${parents||'Root commit'}</div>
+        </div>
+      </article>
+      <article><div class="stats"><small>Files · ${files.length}</small><code class="add push">+${sum('added')}</code><code class="del">−${sum('deleted')}</code></div>${rows}</article>
+    </div>`);
+  }
+  function select(i,center=false) {
+    active=i;
+    const list=$('history'), item=list.querySelector(`details[data-index="${i}"]`);
+    list.querySelector('.current')?.classList.remove('current');
+    item.classList.add('current');
+    populate(item);
+    item.open=true;
+    if (item.offsetTop<list.scrollTop || item.offsetTop+item.offsetHeight>list.scrollTop+list.clientHeight) list.scrollTop=item.offsetTop;
+    render();
+    if (center) {
+      view.scrollLeft=x(i)-view.clientWidth/2;
+      $('board').scrollTop=y(nodes[i].lane)-$('board').clientHeight/2;
+    }
+  }
+  function zoom(s) {
+    const anchor=(view.scrollLeft+view.clientWidth/2-56)/step;
+    step=Math.max(fitStep(),Math.min(151,s));
+    render();
+    view.scrollLeft=56+anchor*step-view.clientWidth/2;
+  }
+  $('branch').onchange=build;
+  $('head').onclick=()=>{if ($('branch').value){$('branch').value='';build()}else select(index.get(data.head),true)};
+  $('plus').onclick=()=>zoom(step+16);
+  $('minus').onclick=()=>zoom(step-16);
+  $('fit').onclick=()=>zoom(fitStep());
+  $('prev').onclick=()=>view.scrollLeft-=view.clientWidth*.65;
+  $('next').onclick=()=>view.scrollLeft+=view.clientWidth*.65;
+  view.onscroll=sync;
+  view.onpointerdown=e=>{
+    if(e.button!==0) return;
+    drag=[e.clientX,view.scrollLeft];
+    moved=false;
+  };
+  view.onpointermove=e=>{
+    if(!drag) return;
+    const d=e.clientX-drag[0];
+    if(Math.abs(d)>4){
+      moved=true;
+      view.setPointerCapture(e.pointerId);
+      view.classList.add('drag');
+      view.scrollLeft=drag[1]-d;
+    }
+  };
+  function stop(){drag=null;view.classList.remove('drag')}
+  view.onpointerup=view.onpointercancel=view.onlostpointercapture=stop;
+  view.onpointerleave=()=>{if(!moved)stop()};
+  view.onclick=e=>{const el=e.target.closest('.node');if(el&&!moved)select(+el.dataset.index)};
+  view.onkeydown=e=>{
+    const el=e.target.closest('.node');
+    if(el&&['Enter',' '].includes(e.key)){
+      e.preventDefault();
+      select(+el.dataset.index);
+      view.querySelector(`[data-index="${active}"]`).focus();
+    }
+  };
+  $('history').onclick=e=>{
+    if(e.target.hasAttribute('data-parent'))select(+e.target.dataset.parent,true);
+    const item=e.target.closest('summary')?.parentElement;
+    if(item&&!item.open){e.preventDefault();select(+item.dataset.index,true)}
+  };
+  $('expand').onclick=()=>root.querySelectorAll('details').forEach(el=>{populate(el);el.open=true});
+  $('collapse').onclick=()=>root.querySelectorAll('details').forEach(el=>el.open=false);
+  function scrub(e) {
+    const r=$('map').getBoundingClientRect();
+    view.scrollLeft=(e.clientX-r.left)*width/r.width-view.clientWidth/2;
+  }
+  $('map').onpointerdown=e=>{$('map').setPointerCapture(e.pointerId);scrub(e)};
+  $('map').onpointermove=e=>{if($('map').hasPointerCapture(e.pointerId))scrub(e)};
+  let measured=0;
+  new ResizeObserver(()=>{
+    if (view.clientWidth && view.clientWidth!==measured && nodes?.length) {
+      measured=view.clientWidth;
+      render();
+    }
+  }).observe(view);
+  window.showGraph=payload=>{
+    data=payload;
+    const empty=!data?.commits?.length;
+    $('content').hidden=empty;
+    $('status').hidden=!empty;
+    if(empty){
+      nodes=[];
+      $('history').replaceChildren();
+      $('graph').replaceChildren();
+      $('status').textContent=data?.error || 'No Git history available for this project.';
+      return;
+    }
+    controls();
+    build();
+  };
+})();
+</script>

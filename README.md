@@ -292,6 +292,24 @@ A pinned path must be absolute and exist. It is still refused if it is a `.bat`/
 
 `delegate_to_codex(prompt, cwd?, wait_s?, isolation?)` / `delegate_to_claude(...)` log a task in the balancer and run `codex exec` / `claude -p` in the background.
 
+### Profiles, estimates and stop requests
+
+Both tools accept a short chat `title`, a minimum `profile` and a `selection_reason`. The orchestrator classifies each task. Omitted profiles use `standard`. Explicit `model` and `effort` overrides must be available in the agent's configuration. Run both MCP clients and the balancer from the same checkout. Set `A2A_LINK_ORCHESTRATOR` in each client's MCP environment to its display name.
+
+| Work | Profile | Codex | Claude |
+| --- | --- | --- | --- |
+| Routine edits, search, test runs | simple | GPT-6 Luna low | Sonnet 5.5 low |
+| Scoped implementation | standard | GPT-6.3 Astra medium | Sonnet 5.5 medium |
+| Root cause analysis | complex | GPT-6.3 Astra high | Opus 5.5 high |
+| High-risk design | critical | GPT-6.3 Astra xhigh | Opus 5.5 high |
+| Escalation after diagnosis | escalation, ultra | GPT-6.3 Astra max, ultra | Opus 5.5 high |
+
+Set `A2A_LINK_PROFILE_CONFIG` on the balancer and its launchers to a copy of [the default profiles](config/agent-profiles.example.json). The balancer rereads it on each delegation. Each agent's `alternatives` lists additional eligible model/effort pairs for a profile. The lowest priced eligible pair wins, with the primary profile winning ties. The initial estimate uses prompt size and assumed context, output and reasoning budgets. Subsequent estimates use the median of up to 20 successful runs of the same agent, profile, model and effort among its last 200 successes. A known exhausted window with a future reset blocks launch. Missing quota data does not block work.
+
+The rate table uses [Codex Standard credits](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business) and [Claude reference API USD](https://platform.claude.com/docs/en/about-claude/pricing) per million tokens. These are estimates, not account charges. Cached reads count once, reasoning is part of output, Claude cache writes are separate. Missing usage is displayed as unavailable. Daily and rolling totals group by local start date. A requested model is labeled separately when the CLI cannot confirm it.
+
+Select a delegation in the local dashboard for session IDs, progress, workspace, result and stop controls. Stop requests are cooperative between the balancer and the worker, which polls about once per second and terminates the child process tree. A disconnected worker cannot acknowledge a stop. A waiting MCP call returns the outcome, or poll `get_delegation_result` until terminal. A user stop returns `cancelled` with the reason and `retry_allowed=false`. Keep partial work for review. Never retry a stopped task.
+
 **Automatic balancer startup.** Both delegation tools check the configured balancer before sending the task. If the local HTTP balancer is offline, the MCP process starts it and waits for readiness. It stays available while that MCP process runs. If the address is unusable or startup fails, the tool returns `needs_human`: ask the user for help and retry after the problem is resolved. No agent task runs without registration.
 
 **Isolation in a git worktree.** The caller keeps working while the delegated agent runs, so by default (`isolation: "auto"`) the child does not touch the caller's checkout:
@@ -311,6 +329,8 @@ A pinned path must be absolute and exist. It is still refused if it is a `.bat`/
 |---|---|---|
 | `A2A_LINK_CLAUDE_PERMISSION_MODE` | `acceptEdits` | Claude may edit files; other tools need the allowlist below |
 | `A2A_LINK_CLAUDE_ALLOWED_TOOLS` | tests and read-only git: `python -m pytest`, `pytest`, `python -m unittest`, `.venv` pytest, `git status/diff/log` | comma-separated Claude Code permission rules; set to an empty string for file edits only |
+| `A2A_LINK_CLAUDE_LEAN` | `1` | delegated Claude starts without user-level settings, plugins, skills and hooks; the project's `CLAUDE.md` and settings still load. Pass needed `SKILL.md` paths in the `skills` argument. Set to `0` to load the full user setup |
+| `A2A_LINK_CLAUDE_TOOLS` | `Bash,PowerShell,Read,Edit,Write,Glob,Grep` | built-in tools available to delegated Claude in lean mode |
 | `A2A_LINK_CODEX_SANDBOX` | `workspace-write` | Codex may write only inside `cwd` |
 
 **Live progress.** While a delegated agent works, its progress is written to `~\.a2a_link\tasks\<task_id>.log` (base directory: `A2A_LINK_HOME`). Every line carries the time since the task started:
@@ -332,7 +352,8 @@ A pinned path must be absolute and exist. It is still refused if it is a `.bat`/
 - `list_delegations` shows tasks from every connected agent while the balancer runs; without it, only the current session's tasks are listed.
 - **Usage windows** (dashboard "Usage windows" and `GET /usage`):
   - **Claude:** its stream reports the five-hour and seven-day windows when present. The MCP server forwards both to the balancer on each delegation, so they are as fresh as the last delegated Claude task. The dashboard keeps the weekly value informational; only the 5h value affects task routing.
-  - **Codex:** `--json` does not report limits, but every Codex session writes them to `~/.codex/sessions/…/rollout-*.jsonl` (base dir: `CODEX_HOME`). The balancer reads the newest session file on each refresh and shows the 5h and 7-day windows with their reset times, including when you use Codex directly rather than through delegation. The 5h figure also feeds the router: an agent at 90% or more is not suggested for new tasks. This is read-only and stays local. Turn it off with `A2A_LINK_READ_CODEX_USAGE=0`.
+  - **Codex:** `--json` does not report limits, but every Codex session writes them to `~/.codex/sessions/…/rollout-*.jsonl` (base dir: `CODEX_HOME`). If explicitly enabled with `A2A_LINK_READ_CODEX_USAGE=1`, the balancer reads the newest session file on each refresh and shows the 5h and 7-day windows with their reset times, including when you use Codex directly rather than through delegation. The 5h figure also feeds the router: an agent at 90% or more is not suggested for new tasks. This is read-only and stays local. Off by default. Disable again with `A2A_LINK_READ_CODEX_USAGE=0`.
+  - Each row shows when its reading was taken. A window whose reset time has passed is marked as reset until a newer reading arrives.
 
 **Context.** The delegated agent does not see the caller's conversation. The prompt is prefixed with a short preamble (it was delegated, the project directory, work autonomously, end with a summary of files changed, commands run and what is left). Disable it with `A2A_LINK_DELEGATE_PREAMBLE=0`. Put everything the other agent needs into `prompt`.
 
@@ -382,3 +403,15 @@ Normal A2A v1 delegation (`delegate_to_codex` / `delegate_to_claude`, `/tasks`, 
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+### Unified local console
+
+Open `http://127.0.0.1:8000/`. The dashboard, Swagger and ReDoc paths enter the same English interface. Old operation links select an API Explorer operation. Executing a write request requires confirmation. Binary transfers and custom authentication need a separate API client.
+
+Settings can also live in `$A2A_LINK_HOME/balancer.json`, for example `{"projects": {"App": "C:/Code/App"}, "read_codex_usage": true}`. That file also applies when an MCP client starts the balancer by itself; environment variables take precedence.
+
+Set `A2A_LINK_PROJECTS` to a JSON object mapping names to trusted absolute repository directories, for example `{"App":"C:/Code/App"}`. Only configure repositories you want every authorized dashboard viewer to see. Without configuration only this checkout is available. Repositories are read on demand. Git Graph shows up to 300 commits, local branches and cached remote references. GitHub uses the local authenticated gh CLI and a GitHub.com origin. No push or fetch runs from the graph.
+
+Analytics use A2A task metadata, including counts from structured agent events. Agent content is not copied into analytics. Older tasks without a recorded project are matched by the working directory in their A2A task log when available. Missing attribution is shown as Unassigned. Usage windows, incidents and test jobs are system-wide. Restart MCP clients after upgrading the Python modules so they load new event counters and delivery compatibility checks.
+
+If an exported checkout has no origin, an operator can map its absolute directory to an owner/repository in `~/.a2a_link/github-projects.json` (or under `A2A_LINK_HOME`). Use forward slashes and exact directory casing, for example `{"C:/Code/App":"example/app"}`. The mapping overrides origin discovery for that directory.

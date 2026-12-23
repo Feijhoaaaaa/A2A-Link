@@ -78,13 +78,13 @@ class _BoundedReader(threading.Thread):
         return self.buf.decode("utf-8", errors="replace")
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
+def _kill_tree(proc: subprocess.Popen) -> bool:
     if proc.poll() is not None:
-        return
+        return False
     if IS_WINDOWS:
         # taskkill /T kills the whole child tree; needs no admin rights for own processes.
         taskkill = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
-        subprocess.run([taskkill, "/F", "/T", "/PID", str(proc.pid)],
+        killed = subprocess.run([taskkill, "/F", "/T", "/PID", str(proc.pid)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     else:
         try:
@@ -95,6 +95,13 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait(timeout=5)
+        return False
+    return not IS_WINDOWS or killed.returncode == 0
+
+
+class ProcessCancelled(Exception):
+    """Raised only after the requested process tree has stopped."""
 
 
 def run_process(argv: list[str], cwd: str, timeout_s: float,
@@ -102,6 +109,7 @@ def run_process(argv: list[str], cwd: str, timeout_s: float,
                 max_output_bytes: int = 1_000_000,
                 on_line: LineCallback | None = None,
                 heartbeat_s: float | None = None,
+                stop_requested: Callable[[], bool] | None = None,
                 on_heartbeat: Callable[[float], None] | None = None) -> ProcessResult:
     """on_line gets each output line live; on_heartbeat(elapsed) fires after heartbeat_s of silence."""
     if not argv or not all(isinstance(a, str) for a in argv):
@@ -119,6 +127,7 @@ def run_process(argv: list[str], cwd: str, timeout_s: float,
     out = _BoundedReader(proc.stdout, max_output_bytes, "stdout", on_line)
     err = _BoundedReader(proc.stderr, max_output_bytes, "stderr", on_line)
     out.start(); err.start()
+    cancelled = False
     timed_out = False
     deadline = start + timeout_s
     last_beat = start
@@ -134,6 +143,11 @@ def run_process(argv: list[str], cwd: str, timeout_s: float,
             timed_out = True
             _kill_tree(proc)
             break
+        if stop_requested and stop_requested() and proc.poll() is None:
+            cancelled = _kill_tree(proc)
+            if not cancelled:
+                raise RuntimeError("Could not confirm termination of the entire process tree")
+            break
         if heartbeat_s and on_heartbeat:
             quiet_since = max(out.last_activity, err.last_activity, last_beat)
             if now - quiet_since >= heartbeat_s:
@@ -143,6 +157,8 @@ def run_process(argv: list[str], cwd: str, timeout_s: float,
                 except Exception:
                     pass
     out.join(5); err.join(5)
+    if cancelled:
+        raise ProcessCancelled
     duration = time.monotonic() - start
 
     stderr = err.text()

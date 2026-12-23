@@ -53,43 +53,66 @@ def _issue_error(exc: Exception) -> dict:
     return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
 
-def _delegate(agent: str, prompt: str, cwd: str | None, wait_s: float, isolation: str) -> dict:
-    started = DELEGATIONS.start(agent, prompt, cwd, isolation=isolation)
+def _delegate(agent: str, prompt: str, cwd: str | None, wait_s: float, isolation: str, **selection) -> dict:
+    started = DELEGATIONS.start(agent, prompt, cwd, isolation=isolation,
+                                **{k: v for k, v in selection.items() if v is not None})
     if "task_id" not in started or started["status"] != "in_progress":
         return started  # refused, unreachable balancer, or already finished
     return DELEGATIONS.wait(started["task_id"], wait_s)
 
 
 def delegate_to_claude(prompt: str, cwd: str | None = None, wait_s: float = DEFAULT_WAIT_S,
-                       isolation: str = "auto") -> dict:
+                      isolation: str = "auto", title: str | None = None,
+                      profile: str | None = None, model: str | None = None,
+                      effort: str | None = None, selection_reason: str | None = None,
+                      skills: list[str] | None = None) -> dict:
     """Deleguj całe zadanie do Claude Code (`claude -p`, edycje plików dozwolone).
 
-    Przy statusie needs_human przekaż użytkownikowi błąd i poproś o pomoc zgodnie z hint.
-    prompt: pełny opis zadania; delegowany agent nie zna tej rozmowy.
-    cwd: katalog projektu, w którym agent ma pracować.
-    wait_s: ile sekund czekać (maks. 55). Jeśli zadanie trwa dłużej, dostaniesz
-    status "in_progress" i task_id; odbierz wynik przez get_delegation_result.
-    isolation: "auto" (domyślnie: osobny git worktree na gałęzi a2a/<task_id>, gdy cwd jest
-    w repozytorium z commitami), "worktree" (wymuś) albo "none" (wspólny katalog).
+    Podaj krótki title i selection_reason. profile według ryzyka: simple (rutyna),
+    standard (funkcja), complex (diagnoza), critical (architektura); escalation i ultra tylko
+    po analizie niepowodzenia. model/effort tylko na życzenie użytkownika.
+    cancelled: nie ponawiaj ani nie przekazuj dalej, podaj użytkownikowi powód.
+    needs_human: przekaż błąd użytkownikowi i poproś o pomoc zgodnie z hint.
+    prompt: agent nie zna tej rozmowy. Pisz zwięźle, bez wstępów i powtórzeń, ale zachowaj cel,
+    pliki, ograniczenia, ważne ustalenia i kryterium ukończenia. Łącz drobne zadania w jedno.
+    skills: ścieżki bezwzględne do potrzebnych plików SKILL.md. Claude startuje bez wtyczek
+    i umiejętności użytkownika, więc wskaż tylko te, których zadanie wymaga.
+    cwd: katalog projektu.
+    wait_s: sekundy czekania (maks. 55); przy "in_progress" użyj get_delegation_result.
+    isolation: "auto" (osobny worktree na gałęzi a2a/<task_id>, gdy cwd jest w repozytorium
+    z commitami), "worktree" (wymuś) albo "none" (wspólny katalog).
     Wynik zawiera workspace.merge i workspace.cleanup z gotowymi komendami git.
     """
-    return _delegate("claude", prompt, cwd, wait_s, isolation)
+    return _delegate("claude", prompt, cwd, wait_s, isolation, title=title, profile=profile,
+                     model=model, effort=effort, selection_reason=selection_reason,
+                     skills=skills)
 
 
 def delegate_to_codex(prompt: str, cwd: str | None = None, wait_s: float = DEFAULT_WAIT_S,
-                      isolation: str = "auto") -> dict:
+                      isolation: str = "auto", title: str | None = None,
+                      profile: str | None = None, model: str | None = None,
+                      effort: str | None = None, selection_reason: str | None = None,
+                      skills: list[str] | None = None) -> dict:
     """Deleguj całe zadanie do Codex CLI (`codex exec`, sandbox workspace-write).
 
-    Przy statusie needs_human przekaż użytkownikowi błąd i poproś o pomoc zgodnie z hint.
-    prompt: pełny opis zadania; delegowany agent nie zna tej rozmowy.
-    cwd: katalog projektu, w którym agent ma pracować.
-    wait_s: ile sekund czekać (maks. 55). Jeśli zadanie trwa dłużej, dostaniesz
-    status "in_progress" i task_id; odbierz wynik przez get_delegation_result.
-    isolation: "auto" (domyślnie: osobny git worktree na gałęzi a2a/<task_id>, gdy cwd jest
-    w repozytorium z commitami), "worktree" (wymuś) albo "none" (wspólny katalog).
+    Podaj krótki title i selection_reason. profile według ryzyka: simple (rutyna),
+    standard (funkcja), complex (diagnoza), critical (architektura); escalation i ultra tylko
+    po analizie niepowodzenia. model/effort tylko na życzenie użytkownika.
+    cancelled: nie ponawiaj ani nie przekazuj dalej, podaj użytkownikowi powód.
+    needs_human: przekaż błąd użytkownikowi i poproś o pomoc zgodnie z hint.
+    prompt: agent nie zna tej rozmowy. Pisz zwięźle, bez wstępów i powtórzeń, ale zachowaj cel,
+    pliki, ograniczenia, ważne ustalenia i kryterium ukończenia. Łącz drobne zadania w jedno.
+    skills: ścieżki bezwzględne do potrzebnych plików SKILL.md. Claude startuje bez wtyczek
+    i umiejętności użytkownika, więc wskaż tylko te, których zadanie wymaga.
+    cwd: katalog projektu.
+    wait_s: sekundy czekania (maks. 55); przy "in_progress" użyj get_delegation_result.
+    isolation: "auto" (osobny worktree na gałęzi a2a/<task_id>, gdy cwd jest w repozytorium
+    z commitami), "worktree" (wymuś) albo "none" (wspólny katalog).
     Wynik zawiera workspace.merge i workspace.cleanup z gotowymi komendami git.
     """
-    return _delegate("codex", prompt, cwd, wait_s, isolation)
+    return _delegate("codex", prompt, cwd, wait_s, isolation, title=title, profile=profile,
+                     model=model, effort=effort, selection_reason=selection_reason,
+                     skills=skills)
 
 
 def list_delegations(limit: int = 20) -> dict:
@@ -112,7 +135,8 @@ def get_delegation_log(task_id: str, lines: int = 80) -> dict:
 def get_delegation_result(task_id: str, wait_s: float = DEFAULT_WAIT_S) -> dict:
     """Odbierz wynik oddelegowanego zadania; czeka do wait_s sekund (maks. 55).
 
-    status: "done" (pole result), "failed" (pole error) albo "in_progress" (wywołaj ponownie).
+    status: "done" (result), "failed" (error), "in_progress" i "stopping" (sprawdź ponownie).
+    "cancelled" oznacza zatrzymanie przez użytkownika. Przekaż reason i nie ponawiaj zadania.
     """
     return DELEGATIONS.wait(task_id, wait_s)
 

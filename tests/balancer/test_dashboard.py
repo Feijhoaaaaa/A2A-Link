@@ -36,7 +36,8 @@ def html(client):
 
 def script_of(page: str) -> str:
     scripts = re.findall(r"<script>(.*?)</script>", page, flags=re.S)
-    assert len(scripts) == 1, "the dashboard keeps one inline script"
+    scripts = [js for js in scripts if 'new EventSource("/events")' in js]
+    assert len(scripts) == 1, "one live activity stream per dashboard"
     return scripts[0]
 
 
@@ -351,3 +352,9 @@ def test_logs_are_read_only_when_expanded(run, tmp_path):
     log_calls = [f["url"] for f in out["allFetches"] if "/log?" in f["url"]]
     assert len(log_calls) == 1 and "job_id=j-run" in log_calls[0] and "limit=" in log_calls[0]
     assert not any(f["method"] == "POST" for f in out["allFetches"])
+
+
+def test_delegation_drawer(html):
+    assert "<th>Agent</th><th>Chat name</th><th>Project</th><th>Status</th>" in html
+    for text in ("Stop agent", "Copy logs", "Estimated cost", "Chat ID", "Last 30 days"):
+        assert text in html

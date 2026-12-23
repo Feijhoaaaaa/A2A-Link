@@ -27,10 +27,11 @@ a2a-link-runner = "mcp_server.test_runner:main"
 a2a-chatgpt = "mcp_server.chatgpt:main"
 
 [tool.setuptools.packages.find]
-include = ["balancer*", "mcp_server*"]
+include = ["balancer*", "mcp_server*", "config"]
 
 [tool.setuptools.package-data]
 balancer = ["static/*.html"]
+config = ["agent-profiles.example.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

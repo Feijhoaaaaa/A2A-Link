@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import uuid
+import httpx
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -247,6 +248,18 @@ class IssueRunner:
             try:
                 self.run_dispatcher_once(wait_s=wait_s, limit=limit)
                 delay = 0.5
+            except IssueAPIError as exc:
+                if exc.status_code == 404:
+                    log.error("Balancer lacks /test-deliveries. Waiting for a compatible server.")
+                    while not stop.wait(30):
+                        try:
+                            if self.service.supports_deliveries():
+                                break
+                        except (OSError, RuntimeError, ValueError, httpx.HTTPError):
+                            continue
+                    continue
+                log.warning("Delivery poll failed: HTTP %s", exc.status_code)
+                delay = min(delay * 2, 10)
             except Exception:
                 log.exception("test result dispatcher poll failed; retrying")
                 delay = min(delay * 2, 10)

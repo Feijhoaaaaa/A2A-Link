@@ -173,7 +173,8 @@ def test_example_config_contains_only_observed_supported_profiles(client, monkey
     models = json.loads(example.read_text(encoding="utf-8"))["agents"]
     assert models["claude"]["models"] == {"claude-sonnet-5-5": ["low", "medium"],
                                           "claude-opus-5-5": ["high"]}
-    assert models["codex"]["models"] == {"gpt-6-luna": ["low"], "gpt-6.2-sol": ["medium", "high"]}
+    assert models["codex"]["models"]["gpt-6.3-astra"] == ["low", "medium", "high", "xhigh", "max", "ultra"]
+    assert all("sol" not in p["model"] for p in models["codex"]["task_types"].values())
     for agent in ("claude", "codex"):
         for task_type in ("simple", "feature", "design"):
             r = resolve(client, agent, task_type)

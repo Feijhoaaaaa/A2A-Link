@@ -23,6 +23,9 @@ def _ready(client):
     response.raise_for_status()
     if response.json().get("info", {}).get("title") != "A2A_Link balancer":
         raise ValueError("The configured address serves a different application")
+    paths = response.json().get("paths")
+    if paths is not None and "get" not in paths.get("/test-deliveries", {}):
+        raise RuntimeError("The balancer is incompatible. Start the matching A2A Link version.")
     return True
 
 

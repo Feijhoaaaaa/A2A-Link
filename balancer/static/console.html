@@ -1,0 +1,167 @@
+<style>
+:root{--bg:#000;--panel:#0d0d0d;--panel-2:#161616;--line:#262626;--text:#fff;--muted:#a0a0a0;--accent:#d4ff00;--bad:#ff6767;--warn:#ffbe60;--info:#8ebeff}
+[hidden]{display:none!important}
+body{padding-left:198px;font-family:"Segoe UI",Arial,sans-serif}
+#rail{position:fixed;inset:0 auto 0 0;width:198px;background:#050505;border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:auto;padding:0 12px 24px;z-index:5}
+#rail b{font:bold 20px/62px var(--mono);letter-spacing:-1px;margin:0 -12px;padding:0 22px;border-bottom:1px solid var(--line)}
+#rail small,#summary small{display:block;color:var(--muted);font:11px var(--mono);letter-spacing:1px;text-transform:uppercase}
+#rail small{margin:27px 12px 10px}
+#rail a{padding:10px 12px;border-radius:4px;text-decoration:none;color:#ccc;margin:1px 0}
+#rail a:hover{background:#161616}
+#rail a[aria-current]{background:#d4ff0019;color:var(--accent);font-weight:600}
+body>header{align-items:center;background:#000;min-height:63px;padding:10px 3%;gap:14px}
+#pageName{font-size:20px;letter-spacing:-.6px}
+.project-control{position:relative;margin-left:auto;width:clamp(186px,16vw,256px);min-width:0}
+.project-control svg{pointer-events:none;position:absolute;top:50%;transform:translateY(-50%);width:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+.project-control svg:first-child{left:13px;color:var(--accent);z-index:1}
+.project-control svg:last-child{right:11px;color:#bbb}
+#projectPicker{display:block;width:100%;height:38px;appearance:none;background:#101010;color:#fff;border:1px solid #343434;border-radius:6px;padding:0 36px 0 39px;font:500 14px "Segoe UI",sans-serif;text-overflow:ellipsis;cursor:pointer}
+#projectPicker:hover{border-color:#666;background:#171717}
+#projectPicker:focus-visible,#rail a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#projectPicker option{background:#101010;color:#eee}
+@supports (appearance:base-select){
+ #projectPicker,#projectPicker::picker(select){appearance:base-select}
+ #projectPicker{display:flex;align-items:center;overflow:hidden;white-space:nowrap}
+ #projectPicker::picker-icon{display:none}
+ #projectPicker::picker(select){background:#101010;border:1px solid #383838;color:#fff;padding:5px;border-radius:8px;margin-block:6px;box-shadow:0 10px 24px #0009}
+ #projectPicker option{padding:10px 12px;border-radius:4px;font:14px "Segoe UI",sans-serif}
+ #projectPicker option:hover,#projectPicker option:focus-visible{background:#242424}
+ #projectPicker option:checked{background:#d4ff0017;color:var(--accent)}
+}
+#rail a{display:flex;align-items:center;gap:12px}
+#rail a svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#navToggle{display:none}
+#conn{margin-left:0;color:#ccc;font:12px var(--mono)}
+main{width:100%;max-width:none;padding:22px clamp(16px,2.1vw,40px);gap:16px}
+body>header{padding-inline:clamp(16px,2.1vw,40px)}
+main>.wide{min-width:0}
+main>.card{border-radius:7px;padding:18px}
+main>.card>h2{font:600 16px "Segoe UI",Arial;color:white;letter-spacing:0;text-transform:none;margin-bottom:16px}
+main>.card th{font:11px var(--mono);letter-spacing:1px;background:#070707}
+main>.card td,main>.card th{padding:12px 10px}
+main>.card td.name{overflow-wrap:anywhere;white-space:normal}
+#summary{display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border:1px solid var(--line);border-radius:7px}
+#summary div{padding:18px 20px}
+#summary div+div{border-left:1px solid var(--line)}
+#summary strong{font:600 29px var(--mono);display:block;margin-top:8px}
+#summary div:first-child strong{color:var(--accent)}
+#summary div[data-error] strong{color:var(--bad)}
+#trend{display:flex;gap:8px;height:136px;align-items:end;background:repeating-linear-gradient(#262626 0 1px,transparent 1px 33px)}
+#trend div{flex:1;min-width:0;text-align:center;color:#aaa;font:11px var(--mono)}
+#trend i{display:block;margin:6px auto;width:60%;max-width:42px;background:#d4ff00}
+#hubRows a{display:flex;justify-content:space-between;gap:18px;color:#ddd;padding:12px 0;text-decoration:none;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#hubRows a:hover{color:var(--accent)}
+#hubRows h3{margin-top:24px}
+#hubRows code{flex:none;white-space:nowrap}
+#graphStatus:not(:empty),#health p{padding:12px;border-left:2px solid var(--accent);background:#121212;margin:0 0 12px}
+#taskSearch{width:180px;padding:7px 10px;border:1px solid #393939;background:#080808;border-radius:4px;color:white;margin-left:auto}
+#tasks .st.done{color:#ddd}#tasks .st.in_progress{color:var(--accent)}
+@media(max-width:980px){body{padding:0}#rail{display:none;top:62px}#rail.open{display:flex}#rail b{display:none}#navToggle{display:block}main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:610px){#summary{grid-template-columns:1fr 1fr}#summary div{padding:14px}#summary div:nth-child(n+3){border-top:1px solid var(--line)}#summary div:nth-child(3){border-left:0}#pageName{font-size:15px}body>header{gap:7px}#conn{font-size:10px}#projectPicker{max-width:34%;font-size:12px}main>.card{padding:12px}#taskSearch{width:100%}#tasks td{min-width:83px}#tasks .name{min-width:180px}}
+@media(max-width:610px){
+ body>header{padding-inline:10px;display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,42%) auto}
+ .project-control{width:100%}
+ #projectPicker{max-width:none;font-size:13px;padding:0 22px 0 9px}
+ .project-control svg:first-child{display:none}
+ .project-control svg:last-child{right:5px;width:14px}
+ #pageName{font-size:14px;line-height:1.12}
+ #conn{font-size:0}#conn::before{margin:0!important}
+ #navToggle{padding:7px}
+ main{padding:14px 10px}
+}
+</style>
+<script>
+(()=>{
+const picker=$("projectPicker"),links=[...document.querySelectorAll("#rail a")];
+const icons={
+ overview:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+ tasksPage:"m3 6 2 2 4-5 M12 6h9 M3 16l2 2 4-5 M12 16h9",
+ issuesPage:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 9v4 M12 16v.1",
+ graphPage:"M6 3v13 M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M18 9q0 7-10 8",
+ githubPage:"M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h15V3H8v10l3-2 3 2V3 M3 18h17",
+ testsPage:"M8 3h8 M10 3v7L4 19q-1 2 1 2h14q2 0 1-2l-6-9V3 M8 14h8",
+ analytics:"M4 20V10 M12 20V4 M20 20v-7",
+ incidentsPage:"M12 3 2 21h20L12 3Z M12 10v4 M12 17v.1",
+ apiPage:"m7 6-6 6 6 6 M17 6l6 6-6 6 M14 3l-4 18",
+ healthPage:"M2 12h5l3-9 4 18 3-9h5"
+};
+for(const a of links)a.insertAdjacentHTML("afterbegin",'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[a.hash.slice(1)]+'"/></svg>');
+let snapshot=null,version=0,projects=[];
+const matches=name=>!picker.value||(name||"Unassigned")===picker.value;
+window.visibleTasks=rows=>rows.filter(t=>matches(t.project));
+window.visibleIssues=rows=>rows.filter(t=>matches(t.issue.project));
+function stats(data){
+ snapshot=data;
+ const rows=visibleTasks(data.tasks), days=[];
+ for(let n=6;n>=0;n--){const d=new Date();d.setDate(d.getDate()-n);days.push(d)}
+ const counts=days.map(day=>rows.filter(t=>new Date(t.created_at).toDateString()===day.toDateString()).length);
+ const max=Math.max(1,...counts);
+ $("trend").innerHTML=days.map((d,i)=>'<div>'+counts[i]+'<i style="height:'+Math.max(1,counts[i]/max*91)+'px"></i>'+d.toLocaleDateString("en-US",{weekday:"short"})+'</div>').join("");
+ const totals=[["Running",rows.filter(runningTask).length],["Pending",rows.filter(t=>t.status==="pending").length],["Completed",rows.filter(t=>t.status==="done").length],["Failed",rows.filter(t=>t.status==="failed").length]];
+ $("summary").innerHTML=totals.map(([key,n])=>'<div '+(key==="Failed"&&n?'data-error':'')+'><small>'+key+'</small><strong>'+n+'</strong></div>').join("");
+ const agents=[...new Set(rows.map(t=>t.agent||t.model_hint||"Unassigned"))];
+ $("performance").innerHTML='<table><thead><tr><th>Agent</th><th>Tasks</th><th>Completed</th><th>Messages</th><th>Tool calls</th><th>Retries</th><th>Mean duration</th><th>Input</th><th>Output</th><th>Cached</th></tr></thead><tbody>'+agents.map(a=>{
+ const jobs=rows.filter(t=>(t.agent||t.model_hint||"Unassigned")===a),done=jobs.filter(t=>t.status==="done");
+ const times=done.map(t=>Date.parse(t.updated_at)-Date.parse(t.created_at)).filter(v=>v>=0);
+ function sum(key){const ns=jobs.map(t=>t.tokens?.[key]).filter(Number.isFinite);return ns.length?count(ns.reduce((a,b)=>a+b,0)):"—"}
+ const events=k=>jobs.some(t=>Number.isFinite(t[k]))?jobs.reduce((s,t)=>s+(Number.isFinite(t[k])?t[k]:0),0):"—";
+ return '<tr>'+[a,jobs.length,done.length,events("message_count"),events("tool_count"),jobs.reduce((s,t)=>s+(t.retry_count||0),0),times.length?fmt(times.reduce((s,t)=>s+t,0)/times.length/1000):"—",sum("input"),sum("output"),sum("cached")].map(v=>'<td>'+esc(v)+'</td>').join("")+'</tr>'
+ }).join("")+'</tbody></table><p class="muted">All A2A tasks in this project. Mean duration covers completed tasks. Messages count reported assistant replies. Tool calls and token counts include reported usage only. Cached tokens are part of input.</p>';
+}
+window.consoleSnapshot=stats;
+async function request(path){
+ const r=await fetch(path,{cache:"no-store"});
+ if(!r.ok)throw Error((await r.json()).detail||"HTTP "+r.status);
+ return r.json();
+}
+function menu(on){$("rail").classList.toggle("open",on);$("navToggle").setAttribute("aria-expanded",on)}
+$("navToggle").onclick=()=>menu(!$("rail").classList.contains("open"));
+document.addEventListener("keydown",e=>{if(e.key==="Escape")menu(false)});
+function refreshScope(){
+ if(selected)closeTask();
+ if(snapshot){tasks=visibleTasks(snapshot.tasks);renderTasks();renderIssues(visibleIssues(snapshot.issues||[]));stats(snapshot)}
+}
+async function route(){
+ const id=++version;
+ menu(false);
+ const hash=location.hash, page=links.find(a=>a.hash===hash)||links.find(a=>a.hash==="#apiPage"&&(/^#(operation|\/|tag)/.test(hash)||["/docs","/redoc"].includes(location.pathname)))||links[0];
+ const key=page.hash.slice(1);
+ links.forEach(a=>a===page?a.setAttribute("aria-current","page"):a.removeAttribute("aria-current"));
+ document.querySelectorAll("main>[data-page]").forEach(s=>s.hidden=!s.dataset.page.split(" ").includes(key));
+ $("pageName").textContent=page.textContent;document.title=page.textContent+" · A2A Link";
+ const repo=key==="graphPage"||key==="githubPage";
+ if(repo&&!projects.includes(picker.value)&&projects.length){picker.value=projects[0];refreshScope()}
+ for(const option of picker.options)option.hidden=repo&&!projects.includes(option.value);
+ const url=new URL(location.href);
+ if(picker.value)url.searchParams.set("project",picker.value);else url.searchParams.delete("project");
+ history.replaceState(null,"",url);
+ if(key==="apiPage")return window.showExplorer(hash==="#apiPage"?"":hash);
+ if(!repo&&key!=="healthPage")return;
+ const target=$(key==="graphPage"?"graphStatus":key==="githubPage"?"hubRows":"health");
+ if(key==="graphPage")$("gitTimeline").hidden=true;
+ target.textContent="Loading…";
+ try{
+ if(!repo){
+ const schema=await request("/openapi.json");
+ if(id===version)target.innerHTML=["/tasks","/events","/test-deliveries","/issues","/projects"].map(p=>'<p>'+p+' · '+(schema.paths[p]?.get?'Available':'Unavailable')+'</p>').join("");
+ return;
+ }
+ if(!projects.length)throw Error("No local project configured.");
+ const data=await request("/projects/"+encodeURIComponent(picker.value)+(key==="graphPage"?"/git":"/github"));
+ if(id!==version)return;
+ target.textContent="";
+ if(key==="graphPage"){$("gitTimeline").hidden=false;window.showGraph(data);return}
+ target.innerHTML='<strong>'+esc(data.repo)+'</strong>'+[["commits","Default branch commits"],["prs","Pull requests"],["issues","Issues"],["runs","Workflow runs"]].map(([k,label])=>'<h3>'+label+'</h3>'+(data[k].map(r=>'<a target="_blank" rel="noopener noreferrer" href="'+esc(r.url)+'"><span>'+esc(r.title||r.displayTitle)+'</span><code>'+esc(r.sha?.slice(0,8)||r.conclusion||r.state||r.status)+'</code></a>').join("")||"No records")).join("");
+ }catch(e){if(id===version)target.textContent=e.message}
+}
+picker.onchange=()=>{refreshScope();route()};
+$("reloadHub").onclick=route;
+window.addEventListener("hashchange",()=>{window.scrollTo(0,0);route()});
+request("/projects").then(d=>{
+ projects=d.projects;
+ for(const n of [...projects,"Unassigned"])picker.add(new Option(n,n));
+ const initial=new URLSearchParams(location.search).get("project");
+ if(projects.includes(initial)||initial==="Unassigned"){picker.value=initial;refreshScope()}
+}).catch(()=>{$("conn").textContent="Projects unavailable"}).finally(route);
+})();
+</script>

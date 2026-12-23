@@ -52,7 +52,8 @@ def test_no_codex_home_means_no_windows():
     assert codex_usage.codex_windows(max_age_s=0) == []
 
 
-def test_dashboard_usage_includes_codex_and_feeds_the_router(_isolated_a2a_home, tmp_path):
+def test_dashboard_usage_includes_codex_and_feeds_the_router(_isolated_a2a_home, tmp_path, monkeypatch):
+    monkeypatch.setenv("A2A_LINK_READ_CODEX_USAGE", "1")
     _session(_isolated_a2a_home, "22", "x", _limits(91, 3))
     client = TestClient(create_app(str(tmp_path / "b.db")))
     usage = {u["agent"]: u for u in client.get("/usage").json()}
@@ -74,7 +75,26 @@ def test_claude_weekly_usage_round_trips_without_a_five_hour_window(tmp_path):
     assert usage["claude (7d)"]["resets_at"] == 1795932310.0
 
     assert client.post("/usage", json={"agent": "claude", "pct_used": 62.0,
-                                       "window_started_at": "2026-11-22T08:00:00"}).status_code == 200
+                                       "window_started_at": "2026-11-29T04:00:00+00:00"}).status_code == 200
     usage = {row["agent"]: row for row in client.get("/usage").json()}
     assert usage["claude"]["pct_used"] == 62.0
     assert usage["claude (7d)"]["pct_used"] == 38.0
+
+
+def test_reading_age_is_reported_and_a_finished_window_is_marked_expired(tmp_path):
+    now = [1795932300.0]
+    client = TestClient(create_app(str(tmp_path / "age.db"),
+                                   clock=lambda: datetime.fromtimestamp(now[0], timezone.utc)))
+    started = datetime.fromtimestamp(now[0], timezone.utc).isoformat()
+    client.post("/usage", json={"agent": "claude", "pct_used": 40.0, "window_started_at": started})
+    now[0] += 60
+    client.post("/usage", json={"agent": "claude", "weekly_pct_used": 5.0,
+                                "weekly_resets_at": now[0] + 7 * 86400})
+    usage = {row["agent"]: row for row in client.get("/usage").json()}
+    assert (usage["claude"]["pct_used"], usage["claude"]["expired"]) == (40.0, False)
+    assert usage["claude"]["updated_at"] == 1795932300.0
+    assert usage["claude (7d)"]["updated_at"] == 1795932360.0
+    now[0] += 6 * 3600
+    usage = {row["agent"]: row for row in client.get("/usage").json()}
+    assert (usage["claude"]["pct_used"], usage["claude"]["expired"]) == (0.0, True)
+    assert (usage["claude (7d)"]["pct_used"], usage["claude (7d)"]["expired"]) == (5.0, False)

@@ -85,6 +85,10 @@ class IssueService:
     def get_test_request(self, request_id: str) -> dict[str, Any]:
         return self._request("GET", f"/test-requests/{request_id}")
 
+    def supports_deliveries(self) -> bool:
+        schema = self._request("GET", "/openapi.json", timeout=5)
+        return "get" in schema.get("paths", {}).get("/test-deliveries", {})
+
     def test_deliveries(self, *, wait_s: float = 0, limit: int = 10) -> dict[str, Any]:
         """Long-poll the durable outbox; the returned reservations are immutable."""
         if (isinstance(wait_s, bool) or not isinstance(wait_s, (int, float))

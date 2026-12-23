@@ -155,7 +155,7 @@ def balancer(tmp_path, monkeypatch):
 
 
 def test_claude_delegation_logs_steps_reports_usage_and_returns_final_text(balancer, monkeypatch, tmp_path):
-    def fake(command, cwd, timeout_s, env, on_line, heartbeat_s, on_heartbeat):
+    def fake(command, cwd, timeout_s, env, on_line, heartbeat_s, on_heartbeat, stop_requested):
         assert "stream-json" in command
         for event in (RATE, TOOL_USE, TOOL_RESULT, SAY, RESULT):
             on_line("stdout", json.dumps(event))
@@ -180,7 +180,7 @@ def test_claude_delegation_logs_steps_reports_usage_and_returns_final_text(balan
 
 
 def test_codex_output_lines_are_logged_verbatim(balancer, monkeypatch, tmp_path):
-    def fake(command, cwd, timeout_s, env, on_line, heartbeat_s, on_heartbeat):
+    def fake(command, cwd, timeout_s, env, on_line, heartbeat_s, on_heartbeat, stop_requested):
         on_line("stderr", "mcp: shell started")
         on_line("stderr", "exec python -m unittest")
         return 0, "ok", ""
