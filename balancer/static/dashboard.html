@@ -52,6 +52,8 @@
   .cancelled { color: var(--muted); }
   .pending { color: var(--warn); }
   #testApprovals { display: grid; gap: 12px; margin-bottom: 26px; } #testApprovals[hidden] { display: none; }
+  #testProjects { margin-bottom: 26px; } #testProjects summary { cursor: pointer; } #testProjects ul { list-style: none; margin: 12px 0 0; padding: 0; }
+  #testProjects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 0; border-top: 1px solid #2b2b2b; }
   #testApprovals h2, #testApprovals p { margin: 0; } #testApprovals h2 { font: 600 16px "Segoe UI", Arial; color: #fff; letter-spacing: 0; text-transform: none; }
   .active { color: var(--info); }
   .delivered { color: var(--accent); }
@@ -168,6 +170,7 @@
 
 <section data-page="testsPage" class="card wide">
   <div id="testApprovals" hidden></div>
+  <details id="testProjects" hidden></details>
   <h2>Test requests · system-wide <span class="hint muted" id="requests-state">updates automatically</span></h2>
   <div class="scroll"><table>
     <thead><tr><th>test</th><th>state</th><th>result</th><th>runs on</th><th>updated</th></tr></thead>
@@ -215,7 +218,7 @@
 <h3>Tests</h3><p class="muted">Run long test suites in the background and get back only counts and failures.</p>
 <dl class="commands">
 <div><dt><code>list_tests</code></dt><dd>Shows the test commands you approved for a project.</dd><dd class="say">“Which tests can you run here?”</dd></div>
-<div><dt><code>start_tests</code></dt><dd>Runs an approved test on a copy of the current code. A new command needs your approval once.</dd><dd class="say">“Run the backend tests in the background.”</dd></div>
+<div><dt><code>start_tests</code></dt><dd>Runs an approved test on a copy of the current code. A new command needs your approval once, unless you always allow the project on the Test jobs page.</dd><dd class="say">“Run the backend tests in the background.”</dd></div>
 <div><dt><code>get_test_result</code></dt><dd>Returns the counts and only the failing tests with their place in the code.</dd><dd class="say">“Did the tests pass?”</dd></div>
 </dl>
 <h3>Delegation</h3><p class="muted">Hand a separate piece of work to the other agent.</p>
@@ -557,6 +560,13 @@
   const badge = s => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
   const targetText = t => typeof t === "string" ? t : (t && Array.isArray(t.labels) ? t.labels.join(" + ") : JSON.stringify(t));
   const placeText = t => t && Array.isArray(t.labels) && t.labels.includes("local") ? "this computer" : targetText(t);
+  // Where the tests really run. A command that starts WSL is claimed by the Windows runner, so
+  // the runner's platform alone would mislead; without the command only "this computer" is certain.
+  const runsOn = (r, j) => r.test && r.test.runs_on || placeText(j.target);
+  const workersOf = j => {
+    const a = j.result && j.result.resources && j.result.resources.parallel_args_applied || [];
+    return a.length === 2 && a[0] === "-n" ? `${a[1]} processes` : "";
+  };
   const spent = s => s == null ? "" : s < 60 ? `${Math.round(s)} s` : `${Math.floor(Math.round(s) / 60)} min ${Math.round(s) % 60} s`;
   const testTitle = r => r.test ? (r.test.project ? `${esc(r.test.project)} · ` : "") + `<b>${esc(r.test.name)}</b>` :
     `<b>${esc((r.profile && r.profile.name) || "Test")}</b>`;
@@ -579,7 +589,7 @@
       `<tr data-request="${esc(r.request_id)}" class="${r.request_id === selectedRequest ? "sel" : ""}">` +
       `<td title="${esc(r.request_id)}">${testTitle(r)}</td><td>${badge(r.state)}${r.cancel_requested ? ' <span class="muted">cancel requested</span>' : ""}</td>` +
       `<td>${r.jobs.map(j => outcome(j, r.jobs.length > 1)).join("")}</td>` +
-      `<td>${esc([...new Set(r.jobs.map(j => placeText(j.target)))].join(", "))}</td><td class="time">${esc(when(r.updated_at))}</td></tr>`).join("") ||
+      `<td>${esc([...new Set(r.jobs.map(j => [runsOn(r, j), workersOf(j)].filter(Boolean).join(" · ")))].join(", "))}</td><td class="time">${esc(when(r.updated_at))}</td></tr>`).join("") ||
       `<tr><td colspan="5" class="nc">${requestsError ? "request list unavailable" : "no test requests"}</td></tr>`;
   }
 
@@ -646,7 +656,7 @@
     const open = openLogs.has(j.job_id) ? " open" : "";
     body += `<details data-log-request="${esc(req.request_id)}" data-log-job="${esc(j.job_id)}"${open}>` +
       `<summary>Log <span class="muted">${stored}</span></summary><div id="log-${esc(j.job_id)}">${renderLog(j.job_id)}</div></details>`;
-    return `<div class="job"><h3>Run on ${esc(placeText(j.target))} ${badge(j.state)}</h3>${body}</div>`;
+    return `<div class="job"><h3>Run on ${esc([runsOn(req, j), workersOf(j)].filter(Boolean).join(" · "))} ${badge(j.state)}</h3>${body}</div>`;
   }
 
   const DELIVERY_TEXT = {
@@ -721,10 +731,11 @@
     approvalsShown = key;
     $("testApprovals").hidden = !rows.length;
     $("testApprovals").innerHTML = rows.length ? "<h2>Waiting for your approval</h2>" +
-      '<p class="muted">An agent wants to add these tests. Once approved, agents can run the exact command without asking again.</p>' +
+      '<p class="muted">An agent wants to add these tests. Approve one command, or let agents run any test command in that project without asking. Tests run with your own permissions.</p>' +
       rows.map(t => `<article class="ask" data-state="waiting"><div class="head"><strong>${esc(t.project)} · ${esc(t.name)}</strong>` +
         `<span>Time limit ${esc(t.timeout_s)} s</span></div><code>${esc(t.command.map(a => /^[\w@%+=:,.\/\\-]+$/.test(a) ? a : JSON.stringify(a)).join(" "))}</code>` +
-        `<small>Folder: ${esc(t.directory || "project root")}</small><div class="row"><button class="go" data-approval="${esc(t.id)}" data-do="approve">Approve</button>` +
+        `<small>Runs on: ${esc(t.runs_on || "this computer")} · Folder: ${esc(t.directory || "project root")}</small><div class="row"><button class="go" data-approval="${esc(t.id)}" data-do="approve">Approve</button>` +
+        `<button data-approval="${esc(t.id)}" data-do="trust">Always allow in ${esc(t.project)}</button>` +
         `<button data-approval="${esc(t.id)}" data-do="reject">Reject</button></div><p class="bad" role="alert" hidden></p></article>`).join("") : "";
     const link = document.querySelector('#rail a[href="#testsPage"]');
     if (link) { if (rows.length) link.dataset.count = rows.length; else delete link.dataset.count; }
@@ -738,6 +749,33 @@
       if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
     } catch (err) {
       const note = b.closest("article").querySelector("[role=alert]");
+      note.textContent = `Could not save your decision: ${err.message}`;
+      note.hidden = false;
+      b.disabled = false;
+    }
+  });
+
+  let projectsShown = "";
+  function renderTestProjects(rows) {
+    const key = JSON.stringify(rows);
+    if (key === projectsShown) return;
+    projectsShown = key;
+    const free = rows.filter(p => p.trusted).length;
+    $("testProjects").hidden = !rows.length;
+    $("testProjects").innerHTML = `<summary>Approval by project <span class="muted">${free} of ${rows.length} run without asking</span></summary><ul>` +
+      rows.map(p => `<li><span><b>${esc(p.name)}</b> <span class="muted">${p.trusted ? "runs any test command without asking" : "asks about each new command"}</span></span>` +
+        `<button data-project="${esc(p.id)}" data-do="${p.trusted ? "ask" : "trust"}">${p.trusted ? "Ask again" : "Always allow"}</button></li>`).join("") +
+      '</ul><p class="bad" role="alert" hidden></p>';
+  }
+  $("testProjects").addEventListener("click", async e => {
+    const b = e.target.closest("[data-project]");
+    if (!b) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/test-projects/${encodeURIComponent(b.dataset.project)}/${b.dataset.do}`, {method: "POST"});
+      if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+    } catch (err) {
+      const note = $("testProjects").querySelector("[role=alert]");
       note.textContent = `Could not save your decision: ${err.message}`;
       note.hidden = false;
       b.disabled = false;
@@ -829,6 +867,7 @@
     window.consoleSnapshot?.(d);
     window.terminalSnapshot?.(d.user_commands);
     renderApprovals(d.waiting_tests || []);
+    renderTestProjects(d.test_projects || []);
     // The stream reports when the test-request list changed; fetch it only then.
     if (requestsRev !== d.test_requests_rev || requestsError) {
       requestsRev = d.test_requests_rev;
@@ -864,7 +903,7 @@
     }).join("");
   }
 
-  window.A2ADashboard = {refreshRequests, renderRequestDetail, renderIssue, canCancel, loadJobLog, renderApprovals};
+  window.A2ADashboard = {refreshRequests, renderRequestDetail, renderIssue, canCancel, loadJobLog, renderApprovals, renderTestProjects};
 </script>
 <!-- console -->
 </body>

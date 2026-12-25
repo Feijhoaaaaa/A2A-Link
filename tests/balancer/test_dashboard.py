@@ -160,6 +160,8 @@ vm.runInContext(js, sandbox);
   out.fallbackFeedback = fallbackButton.textContent;
   D.renderApprovals([{id: "p-1", project: "Shop", name: "unit", command: ["pytest", scenario.markup], directory: "", timeout_s: 60}]);
   out.approvals = el("testApprovals").innerHTML;
+  D.renderTestProjects([{id: "a1", name: scenario.markup, tests: 1, trusted: false}, {id: "b2", name: "Shop", tests: 2, trusted: true}]);
+  out.projects = el("testProjects").innerHTML;
   await D.refreshRequests();
   out.listHtml = el("test-requests").innerHTML;
   out.views = {};
@@ -301,6 +303,13 @@ def test_an_issue_message_fills_exactly_the_table_columns(run, tmp_path):
 def test_a_waiting_test_can_be_approved_on_the_page(run, tmp_path):
     html = run(tmp_path)["approvals"]
     assert "Shop" in html and 'data-approval="p-1" data-do="approve"' in html and "<img" not in html
+
+
+def test_a_project_can_be_allowed_and_asked_again(run, tmp_path):
+    out = run(tmp_path)
+    assert 'data-approval="p-1" data-do="trust"' in out["approvals"]
+    assert 'data-project="a1" data-do="trust"' in out["projects"] and "<img" not in out["projects"]
+    assert 'data-project="b2" data-do="ask"' in out["projects"] and "1 of 2" in out["projects"]
 
 
 def test_copy_session_button_uses_clipboard_and_confirms_result(run, tmp_path):

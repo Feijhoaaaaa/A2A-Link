@@ -133,8 +133,13 @@ Agents connected to the `a2a-link` MCP server can run a project's long tests in 
 
 - `list_tests(cwd)` shows the commands approved for the project.
 - `start_tests(cwd, name)` copies the current code and queues the test. The agent can keep editing. A new or changed command, folder or time limit is passed as `command`, `directory` or `timeout_s` and needs the user's approval once. Tests that wait for you are listed on the **Test jobs** page, where you can approve or reject them; `a2a-link approve-test <id>` does the same in an interactive terminal. Declining removes the proposal.
+- To stop being asked for every command, choose **Always allow in <project>** on the **Test jobs** page. Agents can then run any test command in that project, with your own permissions. **Approval by project** on the same page turns it off again. Other repositories keep asking.
 - `get_test_result(request_id)` returns counts and failures with their place in the code. Passing tests are left out. `log_lines` adds the end of the full log, which also stays in the dashboard.
 - `a2a-link wait-tests <request_id>` blocks until the tests end and prints the same short result. `start_tests` returns this command as `wait`. An agent that runs it in the background is told when the tests end and does not have to poll. The exit code is 0 when the tests passed, 1 when they did not and 2 when no result can be expected.
+
+`pytest` runs in several processes, by default half of the logical CPUs, when the project's environment has `pytest-xdist` and the command does not set its own `-n`. This also works behind `cmd /c` and in WSL. A script that starts `pytest` itself is not changed unless the agent passes `workers`. `workers=1` runs everything in one process, for tests that share a database or miss time limits only when run in parallel; `workers=0` goes back to the default. The choice is remembered and needs no approval.
+
+The **Test jobs** page and the tools show where each test runs, such as `Windows` or `WSL · Ubuntu`, and in how many processes.
 
 Approved commands are stored in `$A2A_LINK_HOME/project-tests.json` and shared by all worktrees of the repository. Tests run on this computer with your own permissions, one job at a time. The local runner starts with the first job and exits after two idle minutes; its log is `$A2A_LINK_HOME/runner-local/runner.log`.
 

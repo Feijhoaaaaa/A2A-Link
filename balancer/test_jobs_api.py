@@ -442,6 +442,7 @@ class TestNameOut(_Out):
 
     project: str | None
     name: str
+    runs_on: str | None = None
 
 
 class ListedRequestOut(RequestOut):

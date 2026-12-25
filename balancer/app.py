@@ -26,7 +26,7 @@ from balancer.tasklog import read_tail
 from balancer.db import get_connection, init_schema, write_tx
 from balancer.router import ProfileError, choose_agent, resolve_profile
 from balancer.test_jobs_api import TrustBoundaryMiddleware, register_test_job_routes
-from balancer.test_approvals import register_test_approvals, waiting_tests
+from balancer.test_approvals import register_test_approvals, test_projects, waiting_tests
 from balancer.user_commands import CommandDesk, register_user_commands
 from mcp_server.cli_executor import resolve_executable
 
@@ -474,6 +474,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
         data["issues"] = issues_view()
         data["user_commands"] = desk.overview()
         data["waiting_tests"] = waiting_tests()
+        data["test_projects"] = test_projects()
         for item in data["issues"]:
             item["issue"]["project"] = project_for(item["issue"].get("cwd"))
         return data

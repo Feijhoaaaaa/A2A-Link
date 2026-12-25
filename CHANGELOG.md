@@ -8,11 +8,14 @@
 - Expanding the uncommitted files in Git Graph lists each of them, and a new folder no longer counts as one file.
 - `a2a-link add-project` adds any repository to the dashboard without a restart.
 - `a2a-link wait-tests` ends together with started tests and prints their result, so an agent does not have to poll. `start_tests` returns the full command.
+- **Always allow** a project on the **Test jobs** page, so agents run its test commands without asking each time. It can be turned off there.
+- Background `pytest` runs use several processes when the project has `pytest-xdist`. `start_tests` takes `workers` to change or turn this off.
+- Test jobs say where they run, such as `Windows` or `WSL · Ubuntu`, and in how many processes.
 - Optional Claude Code hook that sends whole `pytest` suites to the approved background tests.
 
 ### Changed
 
-- The **Test jobs** page names the project and test of each request and shows its counts, time and failed tests. Requests run by the local runner say "this computer" instead of the runner's labels.
+- The **Test jobs** page names the project and test of each request and shows its counts, time and failed tests.
 
 ### Fixed
 

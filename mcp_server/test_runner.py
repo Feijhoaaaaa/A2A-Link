@@ -211,6 +211,7 @@ class TestProfile:
     parallelism: str | int = "auto"
     parallelism_args: tuple[str, ...] = ()
     memory_limit_mb: int | None = None  # None: uncapped
+    pytest_workers: int | None = None  # set by the local runner, never read from a profile
 
     @classmethod
     def parse(cls, raw: Any) -> "TestProfile":
@@ -393,6 +394,11 @@ def resource_environment(cpu_count: int, profile: TestProfile | dict
     n = str(jobs)
     env = {name: n for name in PARALLEL_ENV}
     env["MAKEFLAGS"] = f"-j{n}"
+    if profile.pytest_workers:
+        # The variable also reaches pytest behind a shell command, and WSLENV carries it into WSL.
+        workers = profile.pytest_workers
+        env.update(PYTEST_ADDOPTS=f"-n {workers}", WSLENV="PYTEST_ADDOPTS:OMP_NUM_THREADS",
+                   OMP_NUM_THREADS=str(max(1, jobs // workers)))  # the processes share the cores
     suffix = [arg.replace(JOBS_PLACEHOLDER, n) for arg in profile.parallelism_args]
     return env, suffix
 
@@ -408,8 +414,9 @@ def resource_report(profile: TestProfile, resource_env: dict[str, str], suffix: 
     usage alone does not establish that.
     """
     capped = profile.memory_limit_mb is not None
-    return {"parallelism": int(resource_env["OMP_NUM_THREADS"]),
-            "parallel_args_applied": list(suffix),
+    workers = profile.pytest_workers
+    return {"parallelism": workers or int(resource_env["OMP_NUM_THREADS"]),
+            "parallel_args_applied": ["-n", str(workers)] if workers else list(suffix),
             "memory_limit_mb": profile.memory_limit_mb,
             "memory_limit_enforced": cap_installed if capped else None}
 

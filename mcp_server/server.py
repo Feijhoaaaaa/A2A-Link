@@ -22,7 +22,7 @@ from mcp_server.issue_service import IssueService
 from mcp_server.issue_runner import IssueRunner
 from mcp_server.balancer_startup import ensure_balancer
 from mcp_server.project_tests import (TestCommandError, TestStore, check_name,
-                                      fetch_result, find_project, make_command, submit)
+                                      fetch_result, find_project, make_command, runs_on, set_workers, submit)
 from mcp_server.supervisor import SupervisorRuntime
 from balancer.updater import UpdateError, update_installation
 from mcp_server.terminal.executor import TerminalExecutor
@@ -163,6 +163,8 @@ class ApproveTest(BaseModel):
     model_config = ConfigDict(json_schema_extra=_strip_top_level_title)
 
     approve: bool = Field(title="Zatwierdź", description="Pozwól agentom uruchamiać ten test")
+    whole_project: bool = Field(default=False, title="Nie pytaj więcej w tym projekcie",
+                                description="Agenci uruchomią każde polecenie testów tego projektu bez pytania")
 
 
 APPROVAL_TTL_S = 24 * 3600
@@ -194,26 +196,31 @@ def _wait_command(request_id: str) -> str:
     return f"{program if ' ' in plain else plain} wait-tests {request_id}"
 
 
-def _proposed(cwd: str, name: str, command: list[str] | None, directory: str, timeout_s: int):
+def _proposed(cwd: str, name: str, command: list[str] | None, directory: str, timeout_s: int,
+              workers: int | None):
     project = find_project(cwd)
     approved = TestStore().tests(project).get(check_name(name))
-    if command is None:
-        return project, approved, approved
-    return project, approved, make_command(project, command, directory, timeout_s)
+    wanted = approved if command is None else make_command(project, command, directory, timeout_s)
+    if wanted is not None and workers is not None:
+        wanted = set_workers(wanted, workers)
+    elif wanted is not None and wanted.same_command(approved):
+        wanted = approved  # keep the process count chosen earlier
+    return project, approved, wanted
 
 
 def _test_approval(ctx: Context, cwd: str, name: str, command: list[str] | None = None, directory: str = "",
-                   timeout_s: int = 3600) -> NoApprovalNeeded | Elicit[ApproveTest]:
+                   timeout_s: int = 3600, workers: int | None = None) -> NoApprovalNeeded | Elicit[ApproveTest]:
     try:
-        project, approved, wanted = _proposed(cwd, name, command, directory, timeout_s)
+        project, _, wanted = _proposed(cwd, name, command, directory, timeout_s, workers)
+        allowed = wanted is None or TestStore().allows(project, name, wanted)
     except (TestCommandError, OSError):
         return NoApprovalNeeded()
-    if wanted == approved or not _can_ask(ctx):
+    if allowed or not _can_ask(ctx):
         return NoApprovalNeeded()
     TestStore().propose(project, name, wanted)
     return Elicit(
         f"Agent chce dodać test „{name}” do projektu {project.name}:\n  {list(wanted.argv)!r}\n"
-        f"w folderze: {wanted.directory or '(główny)'}, limit czasu: {wanted.timeout_s} s\n"
+        f"w folderze: {wanted.directory or '(główny)'}, działa na: {runs_on(wanted)}, limit czasu: {wanted.timeout_s} s\n"
         "Po zatwierdzeniu agenci będą go uruchamiać bez pytania. Zatwierdzić?", ApproveTest)
 
 
@@ -224,7 +231,8 @@ def list_tests(cwd: str) -> dict:
     """
     try:
         project = find_project(cwd)
-        tests = {name: test.record() for name, test in TestStore().tests(project).items()}
+        tests = {name: {**test.record(), "runs_on": runs_on(test)}
+                 for name, test in TestStore().tests(project).items()}
     except (TestCommandError, OSError) as exc:
         return {"status": "error", "error": str(exc)}
     out = {"project": project.name, "tests": tests}
@@ -236,38 +244,46 @@ def list_tests(cwd: str) -> dict:
 def start_tests(cwd: str, name: str,
                 approval: Annotated[ElicitationResult[ApproveTest], Resolve(_test_approval)],
                 command: list[str] | None = None, directory: str = "",
-                timeout_s: int = 3600) -> dict:
+                timeout_s: int = 3600, workers: int | None = None) -> dict:
     """Uruchom testy projektu w tle na kopii obecnego kodu. Możesz od razu pracować dalej.
 
     Używaj do długich zestawów. Krótkie, pojedyncze testy uruchamiaj bezpośrednio.
     name: nazwa testu z list_tests, np. "backend".
-    command: tylko dla nowego lub zmienionego testu; użytkownik zatwierdza je raz.
+    command: tylko dla nowego lub zmienionego testu; użytkownik zatwierdza je raz,
+    chyba że pozwolił na wszystkie testy projektu.
     Lista argumentów bez powłoki, np. [".venv/Scripts/python.exe", "-m", "pytest", "-q"].
     Kopia nie zawiera .venv ani node_modules, więc podaj interpreter ze środowiska projektu.
     directory: podfolder projektu, w którym działa polecenie.
+    workers: liczba procesów pytest. Domyślnie połowa rdzeni, gdy środowisko ma pytest-xdist.
+    1 wyłącza podział: użyj, gdy testy dzielą bazę lub pliki albo przekraczają limity czasu tylko
+    przy podziale. 0 przywraca wybór automatyczny. Wybór jest zapamiętany i nie wymaga zgody.
     Zwraca request_id. Wynik odbierz przez get_test_result.
     Możesz też uruchomić w tle polecenie z `wait`: zakończy się razem z testami i poda ten sam wynik.
     """
     try:
-        project, approved, wanted = _proposed(cwd, name, command, directory, timeout_s)
+        project, approved, wanted = _proposed(cwd, name, command, directory, timeout_s, workers)
         if wanted is None:
             return {"status": "error", "error": f"unknown test {name!r}; pass command to add it",
                     "tests": list(TestStore().tests(project))}
-        if wanted != approved:
-            store = TestStore()
+        store = TestStore()
+        if wanted != approved and not store.save_allowed(project, name, wanted):
             proposal = store.propose(project, name, wanted)
             if isinstance(approval, DeclinedElicitation):
                 store.reject(proposal)
                 return {"status": "rejected", "error": "the user did not approve this test"}
             if not isinstance(approval, AcceptedElicitation) or not isinstance(approval.data, ApproveTest):
-                return {"status": "needs_approval", "command": list(wanted.argv),
+                return {"status": "needs_approval", "approval_id": proposal, "command": list(wanted.argv),
+                        "page": f"{BALANCER_URL}/dashboard#testsPage",
                         "hint": "Nie zatwierdzaj sam. Poproś użytkownika o zatwierdzenie na stronie Test jobs "
                                 "w panelu A2A Link albo w terminalu: "
                                 f"{_terminal_command()} approve-test {proposal}"}
             if not approval.data.approve:
                 store.reject(proposal)
                 return {"status": "rejected", "error": "the user did not approve this test"}
-            store.approve(proposal)
+            if approval.data.whole_project:
+                store.trust_project_of(proposal)
+            else:
+                store.approve(proposal)
         with httpx.Client(base_url=BALANCER_URL, timeout=20) as client:
             ensure_balancer(client, BALANCER_URL)
         sent = submit(ISSUES, project, name, wanted)
