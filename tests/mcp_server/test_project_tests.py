@@ -47,6 +47,8 @@ def no_submit(monkeypatch):
     monkeypatch.setattr(server_module, "submit",
                         lambda _s, project, name, command: sent.append((project.name, name, command))
                         or {"status": "queued", "request_id": "r"})
+    monkeypatch.setattr(server_module, "run_after_approval", lambda *_: "later")
+    monkeypatch.setattr(server_module, "start_runs", lambda runs: None)
     return sent
 
 
@@ -220,6 +222,15 @@ def test_a_runner_that_is_still_starting_is_not_started_twice(monkeypatch):
     os.utime(marker, (time.time() - 60, time.time() - 60))  # it never came up
     local_runner.ensure_local_runner("http://127.0.0.1:1")
     assert len(started) == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the named program exists only on Windows")
+def test_the_server_starts_the_runner_with_python(monkeypatch):
+    started = []
+    monkeypatch.setattr(local_runner.sys, "executable", "C:/venv/app/A2A Link.exe")
+    monkeypatch.setattr(local_runner.subprocess, "Popen", lambda argv, **_: started.append(argv))
+    local_runner.ensure_local_runner("http://127.0.0.1:1")
+    assert started[0][0].lower().endswith("python.exe")
 
 
 def test_a_runner_that_died_mid_job_does_not_block_later_tests(repo, live, monkeypatch):
@@ -484,6 +495,96 @@ def test_pytest_uses_half_of_the_cpus_unless_told_otherwise(argv, workers, xdist
     command = project_tests.TestCommand(tuple(argv), workers=workers)
     assert local_runner.choose_workers(command, 16) == expected
     assert all(python == ["py/python.exe"] for python in seen)
+
+
+def test_a_test_starts_by_itself_after_the_approval(repo, live, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    monkeypatch.setattr(server_module, "BALANCER_URL", live.base_url)
+    monkeypatch.setattr(server_module, "ISSUES", live)
+    args = {"cwd": str(repo), "name": "unit", "command": COMMAND}
+    _, res = _call(build_server(), "start_tests", args)
+    out = _payload(res)
+    assert out["status"] == "needs_approval" and out["starts_after_approval"], out
+    request_id = out["request_id"]
+    assert _payload(_call(build_server(), "start_tests", args)[1])["request_id"] == request_id
+    assert project_tests.fetch_result(live, request_id)["status"] == "needs_approval"
+    (repo / "test_shop.py").write_text("def test_later_edit(): assert False\n", encoding="utf-8")
+    page = {"Sec-Fetch-Site": "same-origin"}
+    httpx.post(f"{live.base_url}/test-approvals/{out['approval_id']}/approve", headers=page).raise_for_status()
+    for _ in range(100):
+        if httpx.get(f"{live.base_url}/test-requests/{request_id}").status_code == 200:
+            break
+        time.sleep(0.1)
+    local_runner.serve(live.base_url, idle_exit_s=0.5, settings=RunnerSettings(idle_poll_s=0.1))
+    done = project_tests.fetch_result(live, request_id)
+    assert done["status"] == "succeeded", done  # the code from the moment of the request
+
+
+def test_an_approval_during_the_copy_still_starts_the_test(repo, no_submit, monkeypatch):
+    def approved_meanwhile(_service, _project, proposal, _command):
+        project_tests.TestStore().approve(proposal)
+    monkeypatch.setattr(server_module, "run_after_approval", approved_meanwhile)
+    _, res = _call(build_server(), "start_tests", {"cwd": str(repo), "name": "unit", "command": COMMAND})
+    assert _payload(res)["status"] == "queued" and len(no_submit) == 1
+
+
+def test_a_rejected_or_failed_start_is_reported(repo, live):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    command = project_tests.make_command(project, COMMAND)
+    first = store.propose(project, "unit", command)
+    rejected = project_tests.run_after_approval(live, project, first, command)
+    store.reject(first)
+    assert project_tests.fetch_result(live, rejected)["status"] == "rejected"
+    broken = store.start_when_approved(store.propose(project, "unit", command), "0" * 64, live.base_url)
+    project_tests.start_runs(store.approve(first))
+    out = project_tests.fetch_result(live, broken)
+    assert out["status"] == "error" and "could not start" in out["error"]
+    with pytest.raises(IssueAPIError):
+        project_tests.fetch_result(live, "unknown")
+
+
+def test_an_approved_test_that_never_started_says_so(repo, monkeypatch):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    proposal = store.propose(project, "unit", project_tests.make_command(project, COMMAND))
+    request_id = store.start_when_approved(proposal, "0" * 64, "http://127.0.0.1:1")
+    store.approve(proposal)
+    assert store.waiting(request_id) == {"status": "queued"}
+    monkeypatch.setattr(project_tests, "START_LIMIT_S", -1)
+    assert store.waiting(request_id)["status"] == "error"
+
+
+def test_ignored_files_are_copied_only_when_approved(repo, live, no_submit, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    (repo / ".gitignore").write_text("data/\n.env\n", encoding="utf-8")
+    (repo / "data").mkdir()
+    (repo / "data" / "catalogue.json").write_text("[]", encoding="utf-8")
+    (repo / ".env").write_text("KEY=1", encoding="utf-8")
+    (repo / "test_shop.py").write_text(
+        "from pathlib import Path\ndef test_data(): assert Path('data/catalogue.json').is_file()\n", encoding="utf-8")
+    project, store, asked = project_tests.find_project(str(repo)), project_tests.TestStore(), []
+    server, args = build_server(), {"cwd": str(repo), "name": "unit"}
+    for extra in ({"command": COMMAND}, {"include": ["data"]}, {"command": COMMAND}, {}):
+        assert _payload(_call(server, "start_tests", {**args, **extra}, answer(True, asked))[1])["status"] == "queued"
+    assert len(asked) == 2 and "data" in asked[1]
+    assert [sent[2].include for sent in no_submit] == [(), ("data",), ("data",), ("data",)]
+    for path, text in ((".env", "protected"), ("../x", "invalid|protected"), ("missing", "not found")):
+        with pytest.raises(project_tests.TestCommandError, match=text):
+            project_tests.make_command(project, COMMAND, include=[path])
+    sent = project_tests.submit(live, project, "unit", store.tests(project)["unit"])
+    local_runner.serve(live.base_url, idle_exit_s=0.5, settings=RunnerSettings(idle_poll_s=0.1))
+    assert project_tests.fetch_result(live, sent["request_id"])["status"] == "succeeded"
+
+
+def test_a_wrapper_does_not_hide_the_pytest_counts():
+    from balancer.test_summary import headline, summarize
+    output = ("PASS lint\n      === short test summary info ===\n      FAILED tests/test_a.py::test_x\n"
+              "      == 126 failed, 1599 passed, 22 deselected, 1 warning in 568.00s (0:09:28) ===\n"
+              "      Traceback (most recent call last):\n1 failed: test-db.py\n")
+    out = summarize(output, succeeded=False)
+    assert out["summary"].startswith("126 failed, 1599 passed") and "test_x" in out["failures"]
+    assert headline({"stdout_tail": output, "exit_code": 1}) == ("126 failed, 1599 passed", ["test_x"])
+    two = "=== 3 failed, 1 passed in 2.0s ===\n=== 9 passed in 1.0s ===\n"
+    assert summarize(two, succeeded=False)["summary"].startswith("3 failed")
 
 
 def test_a_job_runs_in_several_processes_and_reports_them(repo, live, monkeypatch):

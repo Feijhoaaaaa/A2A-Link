@@ -145,6 +145,9 @@ def codex_command(prompt: str, last_message_file: str | None = None) -> list[str
 AGENT_COMMANDS = {"claude": claude_command, "codex": codex_command}
 
 
+MIN_TIMEOUT_S, MAX_TIMEOUT_S = 60, 7200
+
+
 def default_timeout_s() -> int:
     return int(os.environ.get("A2A_LINK_DELEGATE_TIMEOUT_S", "600"))
 
@@ -257,6 +260,9 @@ class DelegationManager:
                              "a delegated agent may not delegate again"}
         if not prompt.strip():
             return {"status": "refused", "error": "empty prompt"}
+        if timeout_s is not None and (type(timeout_s) is not int or not MIN_TIMEOUT_S <= timeout_s <= MAX_TIMEOUT_S):
+            return {"status": "refused",
+                    "error": f"timeout_s must be between {MIN_TIMEOUT_S} and {MAX_TIMEOUT_S} seconds"}
         cwd = cwd or os.getcwd()
         if not os.path.isdir(cwd):
             return {"status": "refused", "error": f"cwd is not an existing directory: {cwd}"}

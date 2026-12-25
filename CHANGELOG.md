@@ -11,6 +11,9 @@
 - **Always allow** a project on the **Test jobs** page, so agents run its test commands without asking each time. It can be turned off there.
 - Background `pytest` runs use several processes when the project has `pytest-xdist`. `start_tests` takes `workers` to change or turn this off.
 - Test jobs say where they run, such as `Windows` or `WSL · Ubuntu`, and in how many processes.
+- A new test starts by itself after you approve it, on the code from the moment the agent asked. The agent gets its `request_id` right away.
+- `start_tests` takes `include` for files that Git ignores but the tests need. They are part of the approval.
+- `delegate_to_claude` and `delegate_to_codex` take `timeout_s` for a single task.
 - Optional Claude Code hook that sends whole `pytest` suites to the approved background tests.
 
 ### Changed
@@ -19,6 +22,8 @@
 
 ### Fixed
 
+- Test results show pytest's own counts when a wrapper script indents them or prints its own summary below.
+- Worktrees and other clones of a project are no longer listed as **Unassigned**.
 - The local test runner is no longer started twice when a file time is slightly ahead of the system clock.
 
 ## 2.4.0 — 2026-12-23

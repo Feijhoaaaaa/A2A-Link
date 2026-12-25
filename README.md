@@ -133,6 +133,7 @@ Agents connected to the `a2a-link` MCP server can run a project's long tests in 
 
 - `list_tests(cwd)` shows the commands approved for the project.
 - `start_tests(cwd, name)` copies the current code and queues the test. The agent can keep editing. A new or changed command, folder or time limit is passed as `command`, `directory` or `timeout_s` and needs the user's approval once. Tests that wait for you are listed on the **Test jobs** page, where you can approve or reject them; `a2a-link approve-test <id>` does the same in an interactive terminal. Declining removes the proposal.
+- While a new test waits for approval, `start_tests` already returns a `request_id`. The test starts by itself after you approve it, on the code from the moment the agent asked. `get_test_result` and `wait-tests` follow it from the start and report a rejection.
 - To stop being asked for every command, choose **Always allow in <project>** on the **Test jobs** page. Agents can then run any test command in that project, with your own permissions. **Approval by project** on the same page turns it off again. Other repositories keep asking.
 - `get_test_result(request_id)` returns counts and failures with their place in the code. Passing tests are left out. `log_lines` adds the end of the full log, which also stays in the dashboard.
 - `a2a-link wait-tests <request_id>` blocks until the tests end and prints the same short result. `start_tests` returns this command as `wait`. An agent that runs it in the background is told when the tests end and does not have to poll. The exit code is 0 when the tests passed, 1 when they did not and 2 when no result can be expected.
@@ -140,6 +141,8 @@ Agents connected to the `a2a-link` MCP server can run a project's long tests in 
 `pytest` runs in several processes, by default half of the logical CPUs, when the project's environment has `pytest-xdist` and the command does not set its own `-n`. This also works behind `cmd /c` and in WSL. A script that starts `pytest` itself is not changed unless the agent passes `workers`. `workers=1` runs everything in one process, for tests that share a database or miss time limits only when run in parallel; `workers=0` goes back to the default. The choice is remembered and needs no approval.
 
 The **Test jobs** page and the tools show where each test runs, such as `Windows` or `WSL · Ubuntu`, and in how many processes.
+
+The copy leaves out files that Git ignores. When tests need some, the agent names them in `include`, for example `["backend/app/data/catalogue.json"]`, as paths from the project root. They are part of what you approve. Keys, `.env` and similar files are never copied.
 
 Approved commands are stored in `$A2A_LINK_HOME/project-tests.json` and shared by all worktrees of the repository. Tests run on this computer with your own permissions, one job at a time. The local runner starts with the first job and exits after two idle minutes; its log is `$A2A_LINK_HOME/runner-local/runner.log`.
 
@@ -410,7 +413,7 @@ Other details:
 - On Windows, npm `.cmd` shims (like `codex.cmd`) are unwrapped to `node <cli.js>`, so prompts never pass through `cmd.exe`.
 - `claude` is also looked up in `~\.local\bin`. Override any binary with `A2A_LINK_CODEX_BIN` / `A2A_LINK_CLAUDE_BIN`.
 - For Codex, the reply is read from `codex exec -o <file>` (its final message), because stdout can be empty after long runs.
-- `A2A_LINK_DELEGATE_TIMEOUT_S` (default 600) caps how long a delegated run may take.
+- `A2A_LINK_DELEGATE_TIMEOUT_S` (default 600) caps how long a delegated run may take. An agent can set `timeout_s` (60 to 7200) for a single delegation.
 
 Set these variables in the MCP server's environment (`-e` / `--env` when registering it).
 
@@ -462,7 +465,7 @@ Set `A2A_LINK_PROJECTS` to a JSON object mapping names to trusted absolute repos
 
 Local and GitHub branches share one tree. An icon tells where a branch lives, and `↑2 ↓4` means two commits missing on GitHub and four missing here. A branch without a GitHub copy is compared with the default branch. Uncommitted files appear at the top, linked to the checked-out commit. Expand a commit to see which folder has its branch open. **Refresh from GitHub** fetches the branches of a GitHub.com `origin` with your existing Git sign-in and forgets branches deleted there. It never changes your files or local branches.
 
-Add any repository with `a2a-link add-project C:/Code/App`, optionally with `--name`, then reload the page. This writes to `balancer.json` and has no effect while `A2A_LINK_PROJECTS` is set.
+Add any repository with `a2a-link add-project C:/Code/App`, optionally with `--name`, then reload the page. This writes to `balancer.json` and has no effect while `A2A_LINK_PROJECTS` is set. Worktrees and other clones of an added repository count as the same project, and earlier **Unassigned** tasks move to it while their folder still exists.
 
 Git Graph lists commits newest first and shows only active branches by default: the default and checked-out branches, plus branches that are not merged and had a commit within 14 days of the newest one. Older branches stay available through **Show inactive** and the branch menu; nothing is deleted from Git.
 

@@ -24,7 +24,7 @@ def _fake_cli(monkeypatch, gate=None, code=0, out="done!", err=""):
     seen = {}
 
     def fake(command, cwd, timeout_s, env, **progress):
-        seen.update(command=command, cwd=cwd, env=env)
+        seen.update(command=command, cwd=cwd, env=env, timeout_s=timeout_s)
         if gate is not None:
             gate.wait(10)
         return code, out, err
@@ -41,6 +41,16 @@ def test_fast_task_completes_and_result_is_stored(balancer, monkeypatch, tmp_pat
     assert res["status"] == "done" and res["result"] == "done!"
     stored = balancer.get(f"/tasks/{started['task_id']}").json()
     assert stored["status"] == "done" and stored["result"] == "done!"
+
+
+def test_the_time_limit_can_be_set_for_one_task(balancer, monkeypatch, tmp_path):
+    seen = _fake_cli(monkeypatch)
+    mgr = d.DelegationManager("http://x")
+    for asked, used in ((1800, 1800), (None, 600)):
+        mgr.wait(mgr.start("codex", "x", str(tmp_path), asked)["task_id"], 10)
+        assert seen["timeout_s"] == used
+    for wrong in (0, 59, 7201, True):
+        assert mgr.start("codex", "x", str(tmp_path), wrong)["status"] == "refused"
 
 
 def test_slow_task_returns_in_progress_then_result(balancer, monkeypatch, tmp_path):

@@ -92,7 +92,7 @@ def _interactive() -> bool:
 @click.argument("proposal", required=False)
 def approve_test(proposal):
     """Zatwierdź test zaproponowany przez agenta (bez argumentu: pokaż oczekujące)."""
-    from mcp_server.project_tests import TestStore
+    from mcp_server.project_tests import TestStore, start_runs
     store = TestStore()
     pending = store.pending()
     if proposal is None:
@@ -107,10 +107,12 @@ def approve_test(proposal):
     if raw is None:
         raise click.ClickException(f"Nie ma oczekującego testu {proposal}")
     click.echo(f"Projekt: {raw['project']}\nTest: {raw['name']}\nPolecenie: {raw['command']}\n"
-               f"Folder: {raw['directory'] or '(główny)'}\nLimit czasu: {raw['timeout_s']} s")
+               f"Folder: {raw['directory'] or '(główny)'}\nLimit czasu: {raw['timeout_s']} s"
+               + (f"\nDołączone pliki: {', '.join(raw['include'])}" if raw.get("include") else ""))
     if click.confirm("Zatwierdzić?"):
-        store.approve(proposal)
-        click.echo("Zatwierdzono.")
+        runs = store.approve(proposal)
+        start_runs(runs)
+        click.echo("Zatwierdzono. Test rusza." if runs else "Zatwierdzono.")
     else:
         store.reject(proposal)
         click.echo("Odrzucono.")

@@ -468,7 +468,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
                 "incidents": [dict(r) for r in repo.list_incidents(conn)],
             }
         for task in data["tasks"]:
-            if not task.get("project"):
+            if task.get("project") in (None, "", "Unassigned"):  # the project may have been added later
                 task["project"] = project_for(task_id=task["id"])
         data["test_requests_rev"] = test_requests_rev()
         data["issues"] = issues_view()
@@ -556,7 +556,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
             settle_orphans()
             _require(task_id)
             task = _task_full(repo.get_task(conn, task_id))
-        if not task.get("project"):
+        if task.get("project") in (None, "", "Unassigned"):  # the project may have been added later
             task["project"] = project_for(task_id=task_id)
         return task
 

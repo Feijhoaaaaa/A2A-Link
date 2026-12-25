@@ -1,6 +1,7 @@
 """Local project registry. No browser input is interpreted as a filesystem path."""
 import os
 import re
+import subprocess
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,6 +25,26 @@ def recorded_directory(path):
     except OSError:
         pass
     return None
+
+
+def _git(folder, *args):
+    try:
+        done = subprocess.run(["git", *args], cwd=folder, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=10,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+@lru_cache(maxsize=512)
+def repository(folder):
+    """The main checkout behind a folder, and the address the repository was cloned from."""
+    common = _git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        return None, ""
+    address = re.sub(r"(?:\.git)?/*$", "", _git(folder, "remote", "get-url", "origin")).casefold()
+    return Path(os.path.normpath(common)).parent, address
 
 
 def install_console(app, static):
@@ -60,7 +81,20 @@ def install_console(app, static):
             names = [name for root, name in roots if root.name.casefold() == repo.casefold()]
             if len(names) == 1:
                 return names[0]
-        return next((name for root, name in roots if path.is_relative_to(root)), "Unassigned")
+        direct = next((name for root, name in roots if path.is_relative_to(root)), None)
+        return direct or by_repository(str(path)) or "Unassigned"
+
+    def by_repository(folder):
+        """Worktrees and other clones of a project can be anywhere on the disk."""
+        main, address = repository(folder)
+        if main is None:
+            return None
+        for root, name in roots:
+            if main.is_relative_to(root):
+                return name
+        same = [name for root, name in roots if address and repository(str(root))[1] == address]
+        named = [name for name in same if name.casefold() == address.rsplit("/", 1)[-1]]
+        return (same if len(same) == 1 else named or [None])[0]
 
     def checkout(name):
         if name not in projects:
