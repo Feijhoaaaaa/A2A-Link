@@ -14,6 +14,12 @@
 - A new test starts by itself after you approve it, on the code from the moment the agent asked. The agent gets its `request_id` right away.
 - `start_tests` takes `include` for files that Git ignores but the tests need. They are part of the approval.
 - `delegate_to_claude` and `delegate_to_codex` take `timeout_s` for a single task.
+- `continue_delegation` goes on with a finished or interrupted delegation in the same agent session, directory and branch.
+- The task details keep the chat ID of the agent and of the chat that delegated the task, with buttons that copy the command to resume them.
+- `cancel_delegation` and `cancel_tests` let an agent stop its own work.
+- `only_failed_from` in `start_tests` repeats only the tests that failed before.
+- `parallel` in `start_tests` runs a test beside others instead of in the queue.
+- Test commands that start `wsl.exe` directly run from the Linux disk.
 - Optional Claude Code hook that sends whole `pytest` suites to the approved background tests.
 
 ### Changed
@@ -22,6 +28,9 @@
 
 ### Fixed
 
+- Interrupted delegations have a cost.
+- Cost estimates without history no longer come out many times too low, and the details show a range.
+- Delegated changes that Git could not save on the branch are reported instead of shown as "no changes".
 - Test results show pytest's own counts when a wrapper script indents them or prints its own summary below.
 - Worktrees and other clones of a project are no longer listed as **Unassigned**.
 - The local test runner is no longer started twice when a file time is slightly ahead of the system clock.

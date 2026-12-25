@@ -6,6 +6,7 @@ Local-first coordination for Claude Code and Codex CLI. By default the balancer,
 - **MCP server** (`mcp_server/`): one stdio server that both CLIs connect to natively. It exposes:
   - `delegate_to_claude(prompt, cwd?, wait_s?)` / `delegate_to_codex(...)`: delegate a whole task to the other agent.
   - `get_delegation_result(task_id, wait_s?)`: collect the result of a delegated task that is still running.
+  - `continue_delegation(task_id, prompt?, timeout_s?)` / `cancel_delegation(task_id, reason?)`: go on with an earlier delegation, or stop one.
   - `get_delegation_log(task_id, lines?)`: live progress of a delegated task.
   - `list_delegations(limit?)`: recent delegations from every agent (who, to whom, status, time).
   - `run_command(argv, cwd, timeout_s?)`: the **local terminal executor**, limited to an allowlist.
@@ -134,6 +135,9 @@ Agents connected to the `a2a-link` MCP server can run a project's long tests in 
 - `list_tests(cwd)` shows the commands approved for the project.
 - `start_tests(cwd, name)` copies the current code and queues the test. The agent can keep editing. A new or changed command, folder or time limit is passed as `command`, `directory` or `timeout_s` and needs the user's approval once. Tests that wait for you are listed on the **Test jobs** page, where you can approve or reject them; `a2a-link approve-test <id>` does the same in an interactive terminal. Declining removes the proposal.
 - While a new test waits for approval, `start_tests` already returns a `request_id`. The test starts by itself after you approve it, on the code from the moment the agent asked. `get_test_result` and `wait-tests` follow it from the start and report a rejection.
+- After a failed run, `only_failed_from` with its `request_id` repeats only the tests that failed, on the current code and without a new approval. This needs a command that runs `pytest` itself. The result says that it covers only those tests.
+- Tests run one after another. With `parallel=true` a test runs beside them, by default up to two such tests at once with a quarter of the CPUs each. Set `A2A_LINK_PARALLEL_TESTS` (1 to 8) to change that. Leave it off for tests that measure time, use most of the computer or share a database.
+- `cancel_tests(request_id)` stops tests that wait for approval, are queued or are running.
 - To stop being asked for every command, choose **Always allow in <project>** on the **Test jobs** page. Agents can then run any test command in that project, with your own permissions. **Approval by project** on the same page turns it off again. Other repositories keep asking.
 - `get_test_result(request_id)` returns counts and failures with their place in the code. Passing tests are left out. `log_lines` adds the end of the full log, which also stays in the dashboard.
 - `a2a-link wait-tests <request_id>` blocks until the tests end and prints the same short result. `start_tests` returns this command as `wait`. An agent that runs it in the background is told when the tests end and does not have to poll. The exit code is 0 when the tests passed, 1 when they did not and 2 when no result can be expected.
@@ -143,6 +147,8 @@ Agents connected to the `a2a-link` MCP server can run a project's long tests in 
 The **Test jobs** page and the tools show where each test runs, such as `Windows` or `WSL · Ubuntu`, and in how many processes.
 
 The copy leaves out files that Git ignores. When tests need some, the agent names them in `include`, for example `["backend/app/data/catalogue.json"]`, as paths from the project root. They are part of what you approve. Keys, `.env` and similar files are never copied.
+
+A command that starts `wsl.exe` directly runs from a copy on the Linux disk (`~/.cache/a2a-link/jobs`), because Linux reads the Windows disk slowly. The copy is removed afterwards. If it cannot be made, the Windows copy is used and `runner.log` says why. `A2A_LINK_WSL_DISK=windows` turns this off. Commands behind `cmd /c`, and Windows programs that start WSL themselves, stay on the Windows disk.
 
 Approved commands are stored in `$A2A_LINK_HOME/project-tests.json` and shared by all worktrees of the repository. Tests run on this computer with your own permissions, one job at a time. The local runner starts with the first job and exits after two idle minutes; its log is `$A2A_LINK_HOME/runner-local/runner.log`.
 
@@ -353,11 +359,17 @@ Both tools accept a short chat `title`, a minimum `profile` and a `selection_rea
 | High-risk design | critical | GPT-6.3 Astra xhigh | Opus 5.5 high |
 | Escalation after diagnosis | escalation, ultra | GPT-6.3 Astra max, ultra | Opus 5.5 high |
 
-Set `A2A_LINK_PROFILE_CONFIG` on the balancer and its launchers to a copy of [the default profiles](config/agent-profiles.example.json). The balancer rereads it on each delegation. Each agent's `alternatives` lists additional eligible model/effort pairs for a profile. The lowest priced eligible pair wins, with the primary profile winning ties. The initial estimate uses prompt size and assumed context, output and reasoning budgets. Subsequent estimates use the median of up to 20 successful runs of the same agent, profile, model and effort among its last 200 successes. A known exhausted window with a future reset blocks launch. Missing quota data does not block work.
+Set `A2A_LINK_PROFILE_CONFIG` on the balancer and its launchers to a copy of [the default profiles](config/agent-profiles.example.json). The balancer rereads it on each delegation. Each agent's `alternatives` lists additional eligible model/effort pairs for a profile. The lowest priced eligible pair wins, with the primary profile winning ties. The estimate is the median cost of up to 20 successful runs of the same agent, profile, model and effort among its last 200 successes. Without such runs it uses the same profile's runs with other models, then assumed budgets based on measured tasks. The task details also show a range, which is wider when few runs were measured. A known exhausted window with a future reset blocks launch. Missing quota data does not block work.
 
 The rate table uses [Codex Standard credits](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business) and [Claude reference API USD](https://platform.claude.com/docs/en/about-claude/pricing) per million tokens. These are estimates, not account charges. Cached reads count once, reasoning is part of output, Claude cache writes are separate. Missing usage is displayed as unavailable. Daily and rolling totals group by local start date. A requested model is labeled separately when the CLI cannot confirm it.
 
-Select a delegation in the local dashboard for session IDs, progress, workspace, result and stop controls. Stop requests are cooperative between the balancer and the worker, which polls about once per second and terminates the child process tree. When a worker has not reported for a minute, the stop is closed as `cancelled` with a note that the agent's end was not confirmed. A waiting MCP call returns the outcome, or poll `get_delegation_result` until terminal. A user stop returns `cancelled` with the reason and `retry_allowed=false`. Keep partial work for review. Never retry a stopped task.
+Select a delegation in the local dashboard for session IDs, progress, workspace, result and stop controls. Stop requests are cooperative between the balancer and the worker, which polls about once per second and terminates the child process tree. When a worker has not reported for a minute, the stop is closed as `cancelled` with a note that the agent's end was not confirmed. A waiting MCP call returns the outcome, or poll `get_delegation_result` until terminal. A user stop returns `cancelled` with the reason and `retry_allowed=false`. Keep partial work for review. Never retry a task the user stopped.
+
+**Continue or cancel.** `continue_delegation(task_id)` goes on in the same agent session, directory and branch, for example after a time limit. Without a `prompt` the agent finishes the original task. It also works after the delegating chat was restarted, but not for a task the user stopped or whose worktree was removed. `cancel_delegation` stops only delegations of the same chat.
+
+**Resume a chat yourself.** The details of a delegation keep the ID of the agent's chat and, when the client provides it, of the chat that delegated the task. The buttons there copy a command that opens the folder and runs `claude --resume` or `codex resume`. Claude Code gives the MCP server the chat ID once, at start, so after `/clear` it can be the earlier chat.
+
+**Cost of interrupted tasks.** Codex saves usage after every request, so the cost is complete. Claude reports output early, so the cost is shown as "At least".
 
 **Automatic balancer startup.** Both delegation tools check the configured balancer before sending the task. If the local HTTP balancer is offline, the MCP process starts it and waits for readiness. It stays available while that MCP process runs. If the address is unusable or startup fails, the tool returns `needs_human`: ask the user for help and retry after the problem is resolved. No agent task runs without registration.
 

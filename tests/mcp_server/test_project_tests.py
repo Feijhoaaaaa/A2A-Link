@@ -587,6 +587,92 @@ def test_a_wrapper_does_not_hide_the_pytest_counts():
     assert summarize(two, succeeded=False)["summary"].startswith("3 failed")
 
 
+def _serve(live, lane=0):
+    return local_runner.serve(live.base_url, idle_exit_s=0.5, settings=RunnerSettings(idle_poll_s=0.1), lane=lane)
+
+
+def test_only_the_failed_tests_run_again(repo, live, no_submit, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    monkeypatch.setattr(server_module, "ISSUES", live)
+    monkeypatch.setattr(server_module, "submit", project_tests.submit)
+    folder = repo / "backend" / "tests"
+    folder.mkdir(parents=True)
+    (repo / "backend" / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    source = ("import pytest\ndef test_ok(): pass\n@pytest.mark.parametrize('x', ['a - b', 'c'])\n"
+              "def test_x(x): assert x == 'c'\ndef test_y(): assert {}\n")
+    (folder / "test_a.py").write_text(source.format(0), encoding="utf-8")
+    project, command = approve(repo, [*COMMAND, "backend/tests"])
+    first = project_tests.submit(live, project, "unit", command)["request_id"]
+    _serve(live)
+    assert project_tests.fetch_result(live, first)["summary"].startswith("2 failed, 2 passed")
+    (folder / "test_a.py").write_text(source.format(1), encoding="utf-8")
+    args = {"cwd": str(repo), "name": "unit", "only_failed_from": first}
+    sent = _payload(_call(build_server(), "start_tests", args)[1])
+    assert sent["status"] == "queued" and sent["only_failed"] == 2, sent
+    _serve(live)
+    out = project_tests.fetch_result(live, sent["request_id"])
+    assert out["summary"].startswith("1 failed, 1 passed") and "whole test" in out["scope"], out
+    view = live.get_test_request(sent["request_id"])
+    assert project_tests.TestStore().names([view["profile"]])[0]["name"] == "unit · failed only"
+    again = project_tests.failed_before(live, sent["request_id"], project, "unit", command)
+    assert [t.replace("\\", "/") for t in again] == ["backend/tests/test_a.py::test_x[a - b]"]
+    for change, text in (({"name": "other"}, "unknown test"), ({"command": [*COMMAND, "-x"]}, "leave out command")):
+        assert text in _payload(_call(build_server(), "start_tests", {**args, **change})[1])["error"]
+
+
+def test_a_command_that_cannot_repeat_failures_says_so(repo):
+    python = sys.executable
+    def rerun(*argv):
+        return local_runner.rerun_arguments(project_tests.TestCommand(argv))
+    assert rerun(python, "-m", "pytest", "-q") == ()
+    assert rerun(python, "-m", "pytest", "-p", "no:cacheprovider") == ("-p", "cacheprovider")
+    assert rerun("cmd.exe", "/c", "python.exe -m app.build && python.exe -m pytest -q") == ()
+    for argv in ((python, "scripts/pre-push.py"), ("cmd.exe", "/c", "python -m pytest a && python -m pytest b"),
+                 ("cmd.exe", "/c", "python -m pytest -p no:cacheprovider")):
+        with pytest.raises(project_tests.TestCommandError, match="whole test"):
+            rerun(*argv)
+
+
+def test_parallel_tests_do_not_wait_for_the_queue(repo, live, monkeypatch):
+    started = []
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda _url, lane=0: started.append(lane))
+    monkeypatch.setenv("A2A_LINK_PARALLEL_TESTS", "3")
+    project, command = approve(repo, COMMAND)
+    waiting = project_tests.submit(live, project, "unit", command)["request_id"]
+    ids = [project_tests.submit(live, project, "unit", command, parallel=True)["request_id"] for _ in range(2)]
+    assert started == [0, 1, 2, 3, 1, 2, 3]
+    _serve(live, lane=1)
+    assert [project_tests.fetch_result(live, i)["status"] for i in ids] == ["succeeded"] * 2
+    assert project_tests.fetch_result(live, waiting)["status"] == "queued"
+    assert live.get_test_request(ids[0])["jobs"][0]["runner_id"] == f"local-{project_tests.PLATFORM}-p1"
+
+
+def test_an_agent_can_cancel_its_tests(repo, live, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    monkeypatch.setattr(server_module, "ISSUES", live)
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    command = project_tests.make_command(project, COMMAND)
+    asked = project_tests.run_after_approval(live, project, store.propose(project, "unit", command), command)
+    assert _payload(_call(build_server(), "cancel_tests", {"request_id": asked})[1])["status"] == "cancelled"
+    assert store.pending() == {}
+    store.approve(store.propose(project, "unit", command))
+    queued = project_tests.submit(live, project, "unit", command)["request_id"]
+    assert project_tests.cancel(live, queued)["status"] == "cancelled"
+    assert _payload(_call(build_server(), "cancel_tests", {"request_id": "nope"})[1])["status"] == "error"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="wsl.exe exists only on Windows")
+def test_wsl_commands_use_the_linux_disk(monkeypatch):
+    def start(*argv):
+        return local_runner._wsl_start(("C:/Windows/System32/wsl.exe", *argv))
+    assert start("-d", "Ubuntu", "--", "python", "-m", "pytest")[1:] == ("-d", "Ubuntu")
+    assert start("-e", "true")[1:] == ()  and start("-e", "true")
+    assert start("--cd", "/srv", "-e", "true") == () and start("~", "-e", "true") == ()
+    assert local_runner._wsl_start(("C:/python.exe", "-m", "pytest")) == ()
+    monkeypatch.setenv("A2A_LINK_WSL_DISK", "windows")
+    assert start("-e", "true") == ()
+
+
 def test_a_job_runs_in_several_processes_and_reports_them(repo, live, monkeypatch):
     monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
     monkeypatch.setattr(local_runner, "detect_cpu_count", lambda: 4)

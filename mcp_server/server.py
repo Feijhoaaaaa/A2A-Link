@@ -22,8 +22,8 @@ from mcp_server.delegate import DelegationManager
 from mcp_server.issue_service import IssueService
 from mcp_server.issue_runner import IssueRunner
 from mcp_server.balancer_startup import ensure_balancer
-from mcp_server.project_tests import (TestCommandError, TestStore, check_name,
-                                      fetch_result, find_project, make_command, run_after_approval, runs_on,
+from mcp_server.project_tests import (TestCommandError, TestStore, cancel, check_name,
+                                      failed_before, fetch_result, find_project, make_command, run_after_approval, runs_on,
                                       set_workers, start_runs, submit)
 from mcp_server.supervisor import SupervisorRuntime
 from balancer.updater import UpdateError, update_installation
@@ -128,6 +128,30 @@ def delegate_to_codex(prompt: str, cwd: str | None = None, wait_s: float = DEFAU
                      skills=skills, timeout_s=timeout_s)
 
 
+def continue_delegation(task_id: str, prompt: str | None = None, timeout_s: int | None = None,
+                        wait_s: float = DEFAULT_WAIT_S) -> dict:
+    """Kontynuuj wcześniejszą delegację w tej samej sesji agenta, katalogu i gałęzi.
+
+    Użyj po przekroczeniu limitu czasu, po własnym anulowaniu albo by dopytać o gotowy wynik.
+    Agent pamięta zadanie, więc nie powtarzaj go. Nie działa dla zadań zatrzymanych przez użytkownika.
+    prompt: dalsze polecenie; bez niego agent dokończy pierwotne zadanie.
+    timeout_s: limit czasu tej części, 60-7200 s, domyślnie 600.
+    Zwraca nowe task_id; wynik odbierz przez get_delegation_result.
+    """
+    started = DELEGATIONS.resume(task_id, prompt, timeout_s)
+    if started["status"] != "in_progress":
+        return started
+    return DELEGATIONS.wait(started["task_id"], wait_s)
+
+
+def cancel_delegation(task_id: str, reason: str = "") -> dict:
+    """Zatrzymaj delegację uruchomioną w tej sesji, np. gdy jest już niepotrzebna lub błędna.
+
+    Zmiany w plikach zostają. Możesz ją potem wznowić przez continue_delegation.
+    """
+    return DELEGATIONS.cancel(task_id, reason)
+
+
 def list_delegations(limit: int = 20) -> dict:
     """Lista oddelegowanych zadań wszystkich agentów (najnowsze pierwsze): kto, komu, status, czas.
 
@@ -149,7 +173,9 @@ def get_delegation_result(task_id: str, wait_s: float = DEFAULT_WAIT_S) -> dict:
     """Odbierz wynik oddelegowanego zadania; czeka do wait_s sekund (maks. 55).
 
     status: "done" (result), "failed" (error), "in_progress" i "stopping" (sprawdź ponownie).
-    "cancelled" oznacza zatrzymanie przez użytkownika. Przekaż reason i nie ponawiaj zadania.
+    "cancelled" z cancelled_by "user": zatrzymał je użytkownik. Przekaż reason i nie ponawiaj zadania.
+    Po przekroczeniu limitu czasu użyj continue_delegation zamiast zlecać od nowa.
+    cost_partial: koszt przerwanego zadania to dolna granica.
     """
     return DELEGATIONS.wait(task_id, wait_s)
 
@@ -238,12 +264,12 @@ def _test_approval(ctx: Context, cwd: str, name: str, command: list[str] | None 
         "Po zatwierdzeniu agenci będą go uruchamiać bez pytania. Zatwierdzić?", ApproveTest)
 
 
-def _wait_for_approval(project, proposal: str, command) -> dict:
+def _wait_for_approval(project, proposal: str, command, options: dict) -> dict:
     """Fields that let the agent follow a test that starts once the user approves it."""
     try:
         with httpx.Client(base_url=BALANCER_URL, timeout=20) as client:
             ensure_balancer(client, BALANCER_URL)
-        request_id = run_after_approval(ISSUES, project, proposal, command)
+        request_id = run_after_approval(ISSUES, project, proposal, command, **options)
     except Exception as exc:  # the proposal is saved, so the user can still approve it
         log.warning("the test will not start by itself: %s", exc)
         return {"starts_after_approval": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -273,7 +299,8 @@ def start_tests(cwd: str, name: str,
                 approval: Annotated[ElicitationResult[ApproveTest], Resolve(_test_approval)],
                 command: list[str] | None = None, directory: str = "",
                 timeout_s: int = 3600, workers: int | None = None,
-                include: list[str] | None = None) -> dict:
+                include: list[str] | None = None, parallel: bool = False,
+                only_failed_from: str | None = None) -> dict:
     """Uruchom testy projektu w tle na kopii obecnego kodu. Możesz od razu pracować dalej.
 
     Używaj do długich zestawów. Krótkie, pojedyncze testy uruchamiaj bezpośrednio.
@@ -289,6 +316,10 @@ def start_tests(cwd: str, name: str,
     workers: liczba procesów pytest. Domyślnie połowa rdzeni, gdy środowisko ma pytest-xdist.
     1 wyłącza podział: użyj, gdy testy dzielą bazę lub pliki albo przekraczają limity czasu tylko
     przy podziale. 0 przywraca wybór automatyczny. Wybór jest zapamiętany i nie wymaga zgody.
+    parallel: true pozwala działać obok innych testów (domyślnie dwa takie naraz). Bez tego testy
+    czekają w kolejce. Nie używaj, gdy test mierzy czas, mocno obciąża komputer albo dzieli bazę.
+    only_failed_from: request_id nieudanego przebiegu tego samego testu. Uruchamia na obecnym kodzie
+    tylko testy, które wtedy padły, bez nowej zgody. Po poprawkach uruchom na koniec całość.
     Przy "needs_approval" test ruszy sam po zgodzie użytkownika, na kodzie z chwili tego wywołania.
     Nie wywołuj wtedy start_tests ponownie, tylko sprawdzaj request_id.
     Zwraca request_id. Wynik odbierz przez get_test_result.
@@ -299,6 +330,12 @@ def start_tests(cwd: str, name: str,
         if wanted is None:
             return {"status": "error", "error": f"unknown test {name!r}; pass command to add it",
                     "tests": list(TestStore().tests(project))}
+        options = {"parallel": True} if parallel else {}
+        if only_failed_from:
+            if wanted != approved:
+                return {"status": "error", "error": "only_failed_from repeats an approved test; "
+                                                    "leave out command and other changes"}
+            options["only_failed"] = failed_before(ISSUES, only_failed_from, project, name, wanted)
         store = TestStore()
         if wanted != approved and not store.save_allowed(project, name, wanted):
             proposal = store.propose(project, name, wanted)
@@ -306,10 +343,10 @@ def start_tests(cwd: str, name: str,
                 store.reject(proposal)
                 return {"status": "rejected", "error": "the user did not approve this test"}
             if not isinstance(approval, AcceptedElicitation) or not isinstance(approval.data, ApproveTest):
-                waiting = _wait_for_approval(project, proposal, wanted)
+                waiting = _wait_for_approval(project, proposal, wanted, options)
                 if "request_id" not in waiting and store.allows(project, name, wanted):
                     # Approved while the code was being copied, so nothing waited for it yet.
-                    sent = submit(ISSUES, project, name, wanted)
+                    sent = submit(ISSUES, project, name, wanted, **options)
                     return {**sent, "wait": _wait_command(sent["request_id"])}
                 return {"status": "needs_approval", **waiting, "approval_id": proposal, "command": list(wanted.argv),
                         "page": f"{BALANCER_URL}/dashboard#testsPage",
@@ -323,7 +360,7 @@ def start_tests(cwd: str, name: str,
                        else store.approve(proposal))
         with httpx.Client(base_url=BALANCER_URL, timeout=20) as client:
             ensure_balancer(client, BALANCER_URL)
-        sent = submit(ISSUES, project, name, wanted)
+        sent = submit(ISSUES, project, name, wanted, **options)
         return {**sent, "wait": _wait_command(sent["request_id"])}
     except Exception as exc:  # surface the cause to the agent instead of an opaque tool error
         log.exception("start_tests failed")
@@ -339,6 +376,14 @@ def get_test_result(request_id: str, wait_s: float = DEFAULT_WAIT_S, log_lines: 
     """
     try:
         return fetch_result(ISSUES, request_id, wait_s, log_lines)
+    except Exception as exc:
+        return _issue_error(exc)
+
+
+def cancel_tests(request_id: str) -> dict:
+    """Zatrzymaj własne testy z start_tests: czekające na zgodę, w kolejce albo działające."""
+    try:
+        return cancel(ISSUES, request_id)
     except Exception as exc:
         return _issue_error(exc)
 
@@ -426,6 +471,8 @@ def build_server(policy_path: str | None = None) -> MCPServer:
                        request_state_security=RequestStateSecurity.ephemeral(ttl=APPROVAL_TTL_S))
     server.tool()(delegate_to_claude)
     server.tool()(delegate_to_codex)
+    server.tool()(continue_delegation)
+    server.tool()(cancel_delegation)
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True))
     def update_a2a_link() -> dict:
@@ -446,6 +493,7 @@ def build_server(policy_path: str | None = None) -> MCPServer:
     server.tool(annotations=read_only)(list_delegations)
     server.tool(annotations=read_only)(list_tests)
     server.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))(start_tests)
+    server.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))(cancel_tests)
     server.tool(annotations=read_only)(get_test_result)
     server.tool(annotations=ToolAnnotations(destructiveHint=True, openWorldHint=True))(ask_user_to_run)
     server.tool(annotations=read_only)(get_user_command_result)

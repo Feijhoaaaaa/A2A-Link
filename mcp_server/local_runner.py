@@ -16,7 +16,8 @@ from pathlib import Path
 import httpx
 
 from balancer.tasklog import LOCAL_REGISTRATION_FILE
-from mcp_server.project_tests import PLATFORM, TestCommand, TestStore, link_home
+from mcp_server.project_tests import (LOCAL_TARGET, ONLY_FAILED, PARALLEL_TARGET, PLATFORM, TestCommand,
+                                      TestCommandError, TestStore, link_home, load_failed)
 from mcp_server.test_runner import (EXIT_OK, PASSTHROUGH_ENV, ProfileError, Runner, RunnerClient, RunnerError,
                                     RunnerSettings, TestProfile, detect_cpu_count)
 
@@ -27,16 +28,25 @@ UNREACHABLE_EXIT_S = 300
 START_GRACE_S = 15  # a new process needs a moment before it holds the lock
 
 
-def runner_dir() -> Path:
-    path = link_home() / "runner-local"
+def parallel_lanes() -> int:
+    """How many tests started with parallel=true may run at once."""
+    try:
+        return max(1, min(int(os.environ.get("A2A_LINK_PARALLEL_TESTS", "2")), 8))
+    except ValueError:
+        return 2
+
+
+def runner_dir(lane: int = 0) -> Path:
+    """Lane 0 runs ordinary tests one after another; each other lane is one more runner process."""
+    path = link_home() / (f"runner-local-p{lane}" if lane else "runner-local")
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 @contextmanager
-def _only_one():
+def _only_one(lane: int = 0):
     """Yield whether this process now holds the runner lock; the OS frees it on exit."""
-    with open(runner_dir() / "lock", "a+b") as stream:
+    with open(runner_dir(lane) / "lock", "a+b") as stream:
         stream.seek(0)
         try:
             if os.name == "nt":
@@ -56,17 +66,17 @@ def _only_one():
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def runner_active() -> bool:
-    with _only_one() as free:
+def runner_active(lane: int = 0) -> bool:
+    with _only_one(lane) as free:
         return not free
 
 
-def runner_problem() -> str | None:
+def runner_problem(lane: int = 0) -> str | None:
     """Why a queued job is not starting, from the last runner's log."""
-    if runner_active():
+    if runner_active(lane):
         return None
     try:
-        lines = (runner_dir() / "runner.log").read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = (runner_dir(lane) / "runner.log").read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         lines = []
     return "The local runner is not running. " + " | ".join(lines[-3:])
@@ -79,21 +89,21 @@ def _python() -> str:
     return str(python) if os.name == "nt" and python.is_file() else sys.executable
 
 
-def ensure_local_runner(base_url: str) -> None:
+def ensure_local_runner(base_url: str, lane: int = 0) -> None:
     """Start the runner unless it is running. A lost race is harmless: the second one exits."""
-    starting = runner_dir() / "starting"
+    starting = runner_dir(lane) / "starting"
     try:
         # File times can be slightly ahead of time.time() on Windows.
         recent = abs(time.time() - starting.stat().st_mtime) < START_GRACE_S
     except FileNotFoundError:
         recent = False
-    if recent or runner_active():
+    if recent or runner_active(lane):
         return
     starting.touch()
     env = {**os.environ, "PYTHONPATH": str(PROJECT)}
     options = {"cwd": PROJECT, "env": env, "stdin": subprocess.DEVNULL}
-    argv = [_python(), "-P", "-m", "mcp_server.local_runner", base_url]
-    with open(runner_dir() / "runner.log", "wb") as output:
+    argv = [_python(), "-P", "-m", "mcp_server.local_runner", base_url, str(lane)]
+    with open(runner_dir(lane) / "runner.log", "wb") as output:
         options.update(stdout=output, stderr=output)
         if os.name != "nt":
             subprocess.Popen(argv, start_new_session=True, **options)
@@ -131,14 +141,14 @@ def _has_xdist(interpreter: list[str]) -> bool:
         return False
 
 
-def choose_workers(command: TestCommand, cpu_count: int) -> int | None:
+def choose_workers(command: TestCommand, cpu_count: int, share: int = 2) -> int | None:
     """How many pytest processes to use; None leaves the command as it is.
 
-    Half of the logical CPUs by default: the computer stays usable and tests with time limits
+    One ``share``-th of the logical CPUs by default, normally half: the computer stays usable and tests with time limits
     are not starved. A command that sets its own number, or has no pytest-xdist, is not changed.
     """
     argv = list(command.argv)
-    workers = command.workers or max(1, cpu_count // 2)
+    workers = command.workers or max(1, cpu_count // share)
     if workers == 1 or _OWN_CHOICE.search(" ".join(argv)):
         return None
     interpreter = _interpreter(argv)
@@ -147,16 +157,56 @@ def choose_workers(command: TestCommand, cpu_count: int) -> int | None:
     return workers if _has_xdist(interpreter) else None
 
 
+def rerun_arguments(command: TestCommand) -> tuple[str, ...]:
+    """What to add so that pytest accepts a list of failed tests; TestCommandError if it cannot."""
+    argv, text = list(command.argv), " ".join(command.argv)
+    direct = Path(argv[0]).stem.lower() in ("pytest", "py.test") or any(
+        argv[i:i + 2] == ["-m", "pytest"] for i in range(1, len(argv) - 1))
+    if not direct and len(_PYTEST.findall(text)) != 1:
+        raise TestCommandError("only a command that runs pytest itself, once, can repeat the failed tests; "
+                               "start the whole test")
+    if not re.search(r"no:cacheprovider", text):
+        return ()
+    if not direct:
+        raise TestCommandError("this command turns off pytest's cache, which repeating failed tests needs; "
+                               "start the whole test")
+    return "-p", "cacheprovider"  # the last word on a plugin wins
+
+
+def _wsl_start(argv: tuple[str, ...]) -> tuple[str, ...]:
+    """``wsl.exe -d Name`` from a command that starts wsl.exe itself in the current folder."""
+    if os.name != "nt" or Path(argv[0]).stem.lower() != "wsl" or os.environ.get("A2A_LINK_WSL_DISK") == "windows":
+        return ()
+    i = 1
+    while i + 1 < len(argv) and argv[i] in ("-d", "--distribution", "-u", "--user"):
+        i += 2
+    known = i < len(argv) and (argv[i] in ("--", "-e", "--exec") or not argv[i].startswith(("-", "~")))
+    return argv[:i] if known else ()
+
+
 class ApprovedTests:
     """Resolve job profiles against the commands the user approved, read fresh for each job."""
 
+    def __init__(self, share: int = 2):
+        self.share = share
+
     def resolve(self, name) -> TestProfile:
-        command = TestStore().find(name) if isinstance(name, str) else None
+        name, _, failed = name.partition(ONLY_FAILED) if isinstance(name, str) else ("", "", "")
+        command = TestStore().find(name)
         if command is None:
             raise ProfileError(f"test {name!r} is not approved on this computer")
-        profile = TestProfile.parse({"argv": list(command.argv), "cwd": command.directory or None,
+        try:
+            extra = rerun_arguments(command) if failed else ()
+            tests = load_failed(failed) if failed else ()
+        except TestCommandError as exc:
+            raise ProfileError(str(exc)) from None
+        profile = TestProfile.parse({"argv": [*command.argv, *extra], "cwd": command.directory or None,
                                      "timeout_s": command.timeout_s})
-        return replace(profile, pytest_workers=choose_workers(command, detect_cpu_count()))
+        # A few failed tests are not worth many processes, and starting those takes time.
+        workers = choose_workers(command, detect_cpu_count(), self.share)
+        if tests and workers:
+            workers = min(workers, len(tests)) if min(workers, len(tests)) > 1 else None
+        return replace(profile, pytest_workers=workers, only_tests=tests, linux_disk=_wsl_start(command.argv))
 
 
 def _registration_secret() -> str:
@@ -179,8 +229,8 @@ class _Stop(Exception):
 
 
 def serve(base_url: str, *, http: httpx.Client | None = None, idle_exit_s: float = IDLE_EXIT_S,
-          settings: RunnerSettings | None = None) -> int:
-    state_file = runner_dir() / "state.json"
+          settings: RunnerSettings | None = None, lane: int = 0) -> int:
+    state_file = runner_dir(lane) / "state.json"
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
@@ -194,12 +244,12 @@ def serve(base_url: str, *, http: httpx.Client | None = None, idle_exit_s: float
         # The previous runner died during a job. Its slot stays held on the balancer because
         # nothing proved the tests stopped, so continue under a new ID.
         save(generation=state["generation"] + 1, busy=False)
-    runner_id = f"local-{PLATFORM}" + (f"-{state['generation'] + 1}" if state["generation"] else "")
+    runner_id = f"local-{PLATFORM}" + (f"-p{lane}" if lane else "") + (f"-{state['generation'] + 1}" if state["generation"] else "")
     client = http or httpx.Client(timeout=20)
     response = client.post(base_url.rstrip("/") + "/runners/register",
                            headers={"Authorization": f"Bearer {_registration_secret()}"},
                            json={"runner_id": runner_id, "platform": PLATFORM,
-                                 "labels": [PLATFORM, "local"], "rotate": True})
+                                 "labels": (PARALLEL_TARGET if lane else LOCAL_TARGET)["labels"], "rotate": True})
     if response.is_error:
         log.error("registration refused (HTTP %s). Restart the A2A Link server to load this version.",
                   response.status_code)
@@ -224,7 +274,7 @@ def serve(base_url: str, *, http: httpx.Client | None = None, idle_exit_s: float
         return job
 
     api.claim = tracked_claim
-    runner = Runner(api, runner_dir() / "jobs", profile_catalog=ApprovedTests(),
+    runner = Runner(api, runner_dir(lane) / "jobs", profile_catalog=ApprovedTests(4 if lane else 2),
                     settings=settings or RunnerSettings(idle_poll_s=1.0))
     log.info("%s is ready", runner_id)
     try:
@@ -241,12 +291,13 @@ def serve(base_url: str, *, http: httpx.Client | None = None, idle_exit_s: float
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    lane = int(sys.argv[2]) if len(sys.argv) > 2 else 0
     for _ in range(15):  # runner_active() may hold the lock for a moment
-        with _only_one() as free:
+        with _only_one(lane) as free:
             if free:
-                (runner_dir() / "starting").unlink(missing_ok=True)
+                (runner_dir(lane) / "starting").unlink(missing_ok=True)
                 try:
-                    return serve(sys.argv[1])
+                    return serve(sys.argv[1], lane=lane)
                 except httpx.HTTPError as exc:
                     log.error("cannot reach the balancer: %s", exc)
                     return 1

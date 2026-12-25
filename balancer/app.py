@@ -35,7 +35,14 @@ ORPHAN_AFTER_S = 60  # a live worker reports about once per second
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+class ChatHandle(BaseModel):
+    adapter_type: Literal["claude", "codex"]
+    session_id: str = Field(pattern=r"^[A-Za-z0-9-]{1,64}$")
+    cwd: str | None = Field(None, max_length=4096)
+
+
 class Selection(BaseModel):
+    parent_chat: ChatHandle | None = None  # the chat that delegated the task
     source_dir: str | None = Field(None, max_length=4096)
     title: str | None = Field(None, max_length=160)
     profile: str | None = None
@@ -43,10 +50,12 @@ class Selection(BaseModel):
     effort: str | None = None
     selection_reason: str | None = Field(None, max_length=1000)
     orchestrator: str | None = Field(None, max_length=80)
+    continues: str | None = Field(None, max_length=64)  # an earlier delegation whose session goes on
 
 
 class StopRequest(BaseModel):
     reason: str = Field("", max_length=500)
+    by: Literal["user", "agent"] = "user"  # agent: the one that delegated the task
 
 
 class Progress(BaseModel):
@@ -318,7 +327,8 @@ def _task_dict(row) -> dict:
         meta = json.loads(row["delegation"])
         data.update({k: meta[k] for k in ("title", "model", "confirmed_model", "tokens",
                                          "observed_cost", "unit", "project", "profile",
-                                         "confirmed_effort", "message_count", "tool_count") if k in meta})
+                                         "confirmed_effort", "message_count", "tool_count", "cost_partial",
+                                         "continues") if k in meta})
     return data
 
 
@@ -329,7 +339,8 @@ def _task_full(row) -> dict:
         meta.pop("rates", None)
         data.update(meta)
     if row["status"] in ("stopping", "cancelled"):
-        data.update(reason=row["stop_reason"], cancelled_by="user", retry_allowed=False)
+        by = data.get("cancelled_by", "user")
+        data.update(reason=row["stop_reason"], cancelled_by=by, retry_allowed=by == "agent")
     return data
 
 
@@ -509,6 +520,23 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
             data["state"] = "expired"
         return data
 
+    def resumable(body) -> dict:
+        """Metadata of the delegation to continue; its model settings are used again."""
+        row = repo.get_task(conn, body.selection.continues)
+        old = json.loads(row["delegation"]) if row and row["delegation"] else {}
+        if not old.get("session_id") or row["agent"] != body.model_hint:
+            raise ValueError("this delegation has no saved session to continue")
+        if row["status"] == "cancelled" and old.get("cancelled_by") != "agent":
+            raise ValueError("the user stopped this delegation; it may not be continued")
+        if conn.execute("SELECT 1 FROM tasks WHERE status IN ('in_progress','stopping') AND "
+                        "json_extract(delegation,'$.session_id')=?", (old["session_id"],)).fetchone():
+            raise ValueError("this session is still working; wait for its result or cancel it first")
+        body.selection.profile, body.selection.model = old["profile"], old["model"]
+        body.selection.effort = old["effort"]
+        body.selection.title = body.selection.title or old.get("title")
+        body.selection.selection_reason = f"Continues {row['id']}"
+        return old
+
     @app.post("/tasks", status_code=201)
     def create_task(body: TaskIn):
         task_id = uuid.uuid4().hex[:12]
@@ -517,8 +545,14 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
             meta = None
             if body.selection:
                 try:
+                    earlier = resumable(body) if body.selection.continues else None
                     meta = plan(conn, body.model_hint, body.description, body.selection, windows)
                     meta["project"] = project_for(body.selection.source_dir)
+                    if body.selection.parent_chat:
+                        meta["parent_chat"] = body.selection.parent_chat.model_dump()
+                    if earlier:
+                        meta.update(continues=body.selection.continues, session_id=earlier["session_id"],
+                                    project=earlier.get("project") or meta["project"])
                 except (ProfileError, KeyError, TypeError, ValueError, AttributeError) as exc:
                     raise HTTPException(422, str(exc)) from exc
             suggested = choose_agent(conn, agents, body.required_capability)
@@ -577,11 +611,17 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
             _require(task_id)
             row = repo.get_task(conn, task_id)
             if row["status"] in ("stopping", "cancelled"):
+                if body.by == "user" and row["status"] == "stopping":  # the user's decision counts more
+                    conn.execute("UPDATE tasks SET delegation=json_remove(delegation,'$.cancelled_by') WHERE id=?",
+                                 (task_id,))
                 return {"status": row["status"]}
             if not row["delegation"] or row["status"] != "in_progress":
                 raise HTTPException(409, "No active cancellable delegation")
             conn.execute("UPDATE tasks SET status='stopping',stop_reason=?,updated_at=? WHERE id=?",
                          (body.reason.strip(), repo.ts(clock()), task_id))
+            if body.by == "agent":
+                conn.execute("UPDATE tasks SET delegation=json_set(delegation,'$.cancelled_by','agent') WHERE id=?",
+                             (task_id,))
             stop_asked[task_id] = time.monotonic()
             return {"status": "stopping"}
 
@@ -595,7 +635,7 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
             meta = json.loads(row["delegation"])
             for key in ("workspace", "tokens", "observed_cost", "confirmed_model",
                         "confirmed_effort", "session_id", "partial_changes_preserved",
-                        "message_count", "tool_count"):
+                        "message_count", "tool_count", "cost_partial"):
                 if key in body.metadata:
                     meta[key] = body.metadata[key]
             conn.execute("UPDATE tasks SET delegation=? WHERE id=?", (json.dumps(meta), task_id))
@@ -606,10 +646,13 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
         with lock:
             row = repo.get_task(conn, task_id)
             if row and row["status"] == "cancelled":  # given up as orphaned, but the worker is back
-                return {"status": "stopping", "reason": row["stop_reason"]}
+                return {"status": "stopping", "reason": row["stop_reason"], "cancelled_by": stopped_by(row)}
             row = save_progress(task_id, body)
             last_report[task_id] = time.monotonic()
-            return {"status": row["status"], "reason": row["stop_reason"]}
+            return {"status": row["status"], "reason": row["stop_reason"], "cancelled_by": stopped_by(row)}
+
+    def stopped_by(row) -> str:
+        return json.loads(row["delegation"] or "{}").get("cancelled_by", "user")
 
     def record_stop(row):
         last_report.pop(row["id"], None)
@@ -617,8 +660,9 @@ def create_app(db_path: str, agents: list[str] | None = None, *,
         conn.execute("UPDATE tasks SET status='cancelled',updated_at=?,"
                      "delegation=json_set(delegation,'$.partial_changes_preserved',json('true')) WHERE id=?",
                      (repo.ts(clock()), row["id"]))
-        return {"status": "cancelled", "reason": row["stop_reason"], "cancelled_by": "user",
-                "retry_allowed": False, "partial_changes_preserved": True}
+        by = stopped_by(repo.get_task(conn, row["id"]))
+        return {"status": "cancelled", "reason": row["stop_reason"], "cancelled_by": by,
+                "retry_allowed": by == "agent", "partial_changes_preserved": True}
 
     @app.post("/tasks/{task_id}/cancelled")
     def stopped(task_id: str, body: Progress):

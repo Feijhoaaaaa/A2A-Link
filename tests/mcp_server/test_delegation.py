@@ -53,6 +53,123 @@ def test_the_time_limit_can_be_set_for_one_task(balancer, monkeypatch, tmp_path)
         assert mgr.start("codex", "x", str(tmp_path), wrong)["status"] == "refused"
 
 
+def _interrupted(monkeypatch, mgr, cwd, agent, lines, code=1):
+    def fake(command, **kw):
+        fake.command = command
+        for line in lines:
+            kw["on_line"]("stdout", line)
+        return code, "ok" if code == 0 else "", "timed out after 600s"
+    monkeypatch.setattr(d, "run_cli_task", fake)
+    return fake
+
+
+def test_a_delegation_continues_in_the_same_session_and_branch(balancer, monkeypatch, tmp_path):
+    import subprocess
+    monkeypatch.setenv("A2A_LINK_WORKTREE_DIR", str(tmp_path / "wt"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init"], ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit",
+                            "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    mgr = d.DelegationManager("http://x")
+    fake = _interrupted(monkeypatch, mgr, repo, "codex", ['{"type":"thread.started","thread_id":"abc-1"}'])
+    first = mgr.wait(mgr.start("codex", "big job", str(repo), title="Big")["task_id"], 10)
+    assert first["status"] == "failed" and "continue_delegation" in first["hint"]
+    other = d.DelegationManager("http://x")  # the chat was restarted
+    again = other.wait(other.resume(first["task_id"])["task_id"], 10)
+    assert fake.command[:3] == ["codex", "exec", "resume"] and fake.command[-2] == "abc-1"
+    assert "-s" not in fake.command and 'sandbox_mode="workspace-write"' in fake.command
+    assert "timed out after 600s" in fake.command[-1]
+    assert again["workspace"]["branch"] == first["workspace"]["branch"]
+    assert (again["continues"], again["title"], again["model"]) == (first["task_id"], "Big", first["model"])
+    subprocess.run(["git", "worktree", "remove", "--force", first["workspace"]["path"]], cwd=repo, check=True)
+    assert "gone" in other.resume(first["task_id"])["error"]
+
+
+def test_unsaved_changes_are_reported(monkeypatch, tmp_path):
+    import mcp_server.worktree as w
+    monkeypatch.setattr(w, "git", lambda args, cwd: (128, "", "Permission denied") if args[0] == "add" else (0, "", ""))
+    workspace = w.Workspace("worktree", str(tmp_path), repo="r", path=str(tmp_path), branch="b", base="c")
+    w.finalize(workspace, "done")
+    assert "NOT SAVED" in workspace.view()["warnings"][0]
+
+
+def test_what_cannot_be_continued(balancer, monkeypatch, tmp_path):
+    mgr = d.DelegationManager("http://x")
+    _fake_cli(monkeypatch)
+    plain = mgr.start("codex", "x", str(tmp_path))["task_id"]
+    mgr.wait(plain, 10)
+    assert "no saved session" in mgr.resume(plain)["error"]
+    assert mgr.resume("missing")["status"] == "refused"
+    init = '{"type":"system","subtype":"init","session_id":"abc"}'
+    for by, allowed in (("user", False), ("agent", True)):
+        def fake(command, **kw):
+            kw["on_line"]("stdout", init)
+            balancer.post(f"/tasks/{balancer.get('/tasks').json()[-1]['id']}/cancel", json={"by": by, "reason": "r"})
+            assert kw["stop_requested"]()
+            raise d.ProcessCancelled
+        monkeypatch.setattr(d, "run_cli_task", fake)
+        out = mgr.wait(mgr.start("claude", "x", str(tmp_path))["task_id"], 10)
+        assert (out["status"], out["cancelled_by"], out["retry_allowed"]) == ("cancelled", by, allowed)
+        fake = _interrupted(monkeypatch, mgr, tmp_path, "claude", [init], 0)
+        again = mgr.resume(out["task_id"])
+        assert (again["status"] != "refused") is allowed
+    mgr.wait(again["task_id"], 10)
+    assert "--resume" in fake.command
+
+
+def test_an_agent_cancels_only_its_own_delegation(balancer, monkeypatch, tmp_path):
+    import sys
+    monkeypatch.setitem(d.AGENT_COMMANDS, "codex", lambda *args: [
+        sys.executable, "-c", "import time;time.sleep(30)", "prompt"])
+    mgr = d.DelegationManager("http://x")
+    task = mgr.start("codex", "x", str(tmp_path))["task_id"]
+    assert d.DelegationManager("http://x").cancel(task)["status"] == "refused"
+    out = mgr.cancel(task, "not needed")
+    assert (out["status"], out["cancelled_by"], out["reason"]) == ("cancelled", "agent", "not needed")
+
+
+def test_an_interrupted_run_still_has_a_cost(balancer, monkeypatch, tmp_path):
+    import json
+    mgr = d.DelegationManager("http://x")
+    def message(key, n):
+        return json.dumps({"type": "assistant", "message": {"id": key, "content": [], "usage": {
+            "input_tokens": n, "cache_read_input_tokens": 100, "output_tokens": 10}}})
+    _interrupted(monkeypatch, mgr, tmp_path, "claude", [message("a", 1), message("a", 5), message("b", 5)])
+    out = mgr.wait(mgr.start("claude", "x", str(tmp_path))["task_id"], 10)
+    assert out["cost_partial"] and out["observed_cost"] > 0
+    assert (out["tokens"]["input"], out["tokens"]["output"]) == (210, 20)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    folder = tmp_path / "codex" / "sessions" / "2026"
+    folder.mkdir(parents=True)
+    def spent(n):
+        with (folder / "rollout-abc-1.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"payload": {"type": "token_count", "info": {"total_token_usage": {
+                "input_tokens": n, "cached_input_tokens": 0, "output_tokens": n}}}}) + "\n")
+    def fake(command, **kw):
+        kw["on_line"]("stdout", '{"type":"thread.started","thread_id":"abc-1"}')
+        spent(1000 if "resume" not in command else 1500)
+        return 1, "", "timed out"
+    monkeypatch.setattr(d, "run_cli_task", fake)
+    first = mgr.wait(mgr.start("codex", "x", str(tmp_path))["task_id"], 10)
+    assert first["tokens"]["input"] == 1000 and first["observed_cost"] > 0
+    second = mgr.wait(mgr.resume(first["task_id"])["task_id"], 10)
+    assert second["tokens"]["input"] == 500  # only the new part
+
+
+def test_the_delegating_chat_is_saved(balancer, monkeypatch, tmp_path):
+    _fake_cli(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "chat-1")
+    chats = tmp_path / "claude" / "projects" / "C--shop"
+    chats.mkdir(parents=True)
+    (chats / "chat-1.jsonl").write_text('{"type":"mode"}\n{"cwd":"C:/shop"}\n{"cwd":"C:/shop/sub"}\n', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    mgr = d.DelegationManager("http://x")
+    task = mgr.start("codex", "x", str(tmp_path))["task_id"]
+    assert balancer.get(f"/tasks/{task}").json()["parent_chat"] == {
+        "adapter_type": "claude", "session_id": "chat-1", "cwd": "C:/shop"}
+
+
 def test_slow_task_returns_in_progress_then_result(balancer, monkeypatch, tmp_path):
     gate = threading.Event()
     _fake_cli(monkeypatch, gate=gate)

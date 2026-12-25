@@ -8,6 +8,7 @@ caller merges them when ready.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,6 +82,21 @@ def prepare(cwd: str, task_id: str, isolation: str) -> Workspace:
     return ws
 
 
+def reopen(view: dict | None) -> Workspace:
+    """The workspace of an earlier delegation, from the ``Workspace.view()`` saved with it."""
+    view = view or {}
+    cwd = view.get("cwd")
+    if not cwd or not os.path.isdir(cwd):
+        raise RuntimeError(f"the working directory of that delegation is gone: {cwd}")
+    if view.get("mode") != "worktree":
+        return Workspace("none", cwd)
+    repo = re.match(r'git -C "(.+?)" merge ', view.get("merge") or "")
+    rc, branch, _ = git(["branch", "--show-current"], cwd)
+    if rc or not repo or branch != view["branch"]:
+        raise RuntimeError(f"{cwd} is no longer on branch {view.get('branch')}")
+    return Workspace("worktree", cwd, repo=repo[1], path=view["path"], branch=branch, base=view["base"])
+
+
 def prepare_issue_worktrees(cwd: str, paths: dict[str, dict[str, str]], base_sha: str) -> dict[str, dict[str, str]]:
     """Create or recover the managed participant worktrees for one issue.
 
@@ -139,7 +155,9 @@ def finalize(ws: Workspace, summary: str) -> None:
     """Commit whatever the child changed onto its branch and record a diffstat."""
     if ws.mode != "worktree":
         return
-    git(["add", "-A"], ws.path)
+    rc, _, err = git(["add", "-A"], ws.path)
+    if rc != 0:  # otherwise finished work would be reported as "no changes"
+        ws.warnings.append(f"NOT SAVED on the branch, the files are only in {ws.path}: {err[-300:]}")
     rc, _, _ = git(["diff", "--cached", "--quiet"], ws.path)
     if rc == 1:  # staged changes exist
         ident = []

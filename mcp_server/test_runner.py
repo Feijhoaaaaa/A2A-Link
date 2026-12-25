@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import threading
@@ -211,7 +212,10 @@ class TestProfile:
     parallelism: str | int = "auto"
     parallelism_args: tuple[str, ...] = ()
     memory_limit_mb: int | None = None  # None: uncapped
-    pytest_workers: int | None = None  # set by the local runner, never read from a profile
+    # Set by the local runner, never read from a profile:
+    pytest_workers: int | None = None
+    only_tests: tuple[str, ...] = ()  # pytest node IDs that failed before; the others are skipped
+    linux_disk: tuple[str, ...] = ()  # start of a wsl.exe command whose copy goes to the Linux disk
 
     @classmethod
     def parse(cls, raw: Any) -> "TestProfile":
@@ -401,6 +405,56 @@ def resource_environment(cpu_count: int, profile: TestProfile | dict
                    OMP_NUM_THREADS=str(max(1, jobs // workers)))  # the processes share the cores
     suffix = [arg.replace(JOBS_PLACEHOLDER, n) for arg in profile.parallelism_args]
     return env, suffix
+
+
+def last_failed_environment(profile: TestProfile, folder: Path, env: dict[str, str]) -> None:
+    """Make pytest run only ``profile.only_tests``, through its own --last-failed option."""
+    cache = folder / "last-failed"
+    (cache / "v" / "cache").mkdir(parents=True, exist_ok=True)
+    (cache / "v" / "cache" / "lastfailed").write_text(
+        json.dumps(dict.fromkeys(profile.only_tests, True)), encoding="utf-8")
+    env["A2A_LINK_LAST_FAILED"] = str(cache)
+    env["PYTEST_ADDOPTS"] = " ".join(part for part in (
+        env.get("PYTEST_ADDOPTS"), "--lf --lfnf=none -o cache_dir=$A2A_LINK_LAST_FAILED") if part)
+    # /p turns the Windows path into the one WSL uses.
+    env["WSLENV"] = ":".join(dict.fromkeys([*filter(None, env.get("WSLENV", "").split(":")),
+                                            "PYTEST_ADDOPTS", "A2A_LINK_LAST_FAILED/p"]))
+
+
+_TO_LINUX = """set -e; r="$HOME/.cache/a2a-link/jobs"; mkdir -p "$r"
+find "$r" -mindepth 1 -maxdepth 1 -mtime +8 -exec rm -rf {} +
+d="$r/$1"; rm -rf "$d"; mkdir "$d"; tar -xf snapshot.tar -C "$d"
+printf '%s\n%s\n' "$WSL_DISTRO_NAME" "$d"
+"""
+
+
+def _in_wsl(wsl: tuple[str, ...], script: str, *args: str, cwd: Path) -> str:
+    return subprocess.run([*wsl, "-e", "sh", "-c", script, "sh", *args], cwd=cwd, timeout=900, check=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("utf-8")
+
+
+def copy_to_linux(wsl: tuple[str, ...], base: Path, job_id: str) -> Path | None:
+    """Unpack the already checked snapshot on the Linux disk; None: keep the Windows copy.
+
+    Linux reads the Windows disk through a slow bridge, enough to break tests with time limits.
+    """
+    try:
+        distro, folder = _in_wsl(wsl, _TO_LINUX, job_id, cwd=base).splitlines()
+        path = Path(rf"\\wsl.localhost\{distro}" + folder.replace("/", "\\"))
+        if path.is_dir():
+            return path
+        log.warning("the Linux copy is not reachable as %s", path)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("could not copy the tests to the Linux disk: %s %s", e, getattr(e, "stderr", b"") or "")
+    return None
+
+
+def drop_linux_copy(wsl: tuple[str, ...], base: Path, job_id: str) -> None:
+    try:
+        _in_wsl(wsl, 'rm -rf "$HOME/.cache/a2a-link/jobs/$1"', job_id, cwd=base)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("could not remove the Linux copy: %s", e)
 
 
 def resource_report(profile: TestProfile, resource_env: dict[str, str], suffix: list[str],
@@ -883,6 +937,7 @@ class _JobRun:
         self.profile_catalog = profile_catalog
         self.dirs = _job_dirs(self.root, job.job_id)
         self.last_ack = clock()
+        self.linux: tuple[tuple[str, ...], Path] | None = None  # wsl.exe start, copy on the Linux disk
 
     # -- helpers --
 
@@ -947,6 +1002,8 @@ class _JobRun:
                     "failed", error=_bounded_error(f"snapshot rejected: {e}"))
             else:
                 failure = None
+                if profile.linux_disk and (copy := copy_to_linux(profile.linux_disk, d["base"], self.job.job_id)):
+                    self.linux = profile.linux_disk, copy
             finally:
                 d["archive"].unlink(missing_ok=True)
         if keepalive.lease_lost is not None:
@@ -958,6 +1015,8 @@ class _JobRun:
         cwd = d["src"].joinpath(*_safe_relative_parts(profile.cwd)) if profile.cwd else d["src"]
         if not cwd.is_dir() or not _within(d["src"].resolve(), cwd):
             return TestResult("failed", error="profile cwd is not a directory in the snapshot")
+        if self.linux:
+            cwd = self.linux[1] / cwd.relative_to(d["src"])
         return profile, cwd
 
     def acknowledge_running(self) -> dict:
@@ -976,6 +1035,8 @@ class _JobRun:
                                 job_id=self.job.job_id, base_env=self.base_env)
         resource_env, suffix = resource_environment(self.cpu_count, profile)
         env.update(resource_env)  # last, so the reported parallelism is the effective one
+        if profile.only_tests:
+            last_failed_environment(profile, d["base"], env)
         argv = list(profile.argv) + suffix
         spawn_kwargs: dict[str, Any] = {}
         if profile.memory_limit_mb is not None:
@@ -1153,6 +1214,8 @@ def run_test_job(job: TestJob, root: Path, cpu_count: int, *, client: RunnerClie
     run = _JobRun(job, root, cpu_count, client, factory, settings, clock, sleep, base_env,
                   profile_catalog)
     result = run.run()
+    if run.linux and not settings.keep_job_dirs:
+        drop_linux_copy(run.linux[0], run.dirs["base"], job.job_id)
     if not settings.keep_job_dirs:
         try:
             _rmtree(run.dirs["base"])
