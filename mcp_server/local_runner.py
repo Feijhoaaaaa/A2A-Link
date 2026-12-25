@@ -4,19 +4,21 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 
 from balancer.tasklog import LOCAL_REGISTRATION_FILE
-from mcp_server.project_tests import PLATFORM, TestStore, link_home
-from mcp_server.test_runner import (EXIT_OK, ProfileError, Runner, RunnerClient, RunnerError,
-                                    RunnerSettings, TestProfile)
+from mcp_server.project_tests import PLATFORM, TestCommand, TestStore, link_home
+from mcp_server.test_runner import (EXIT_OK, PASSTHROUGH_ENV, ProfileError, Runner, RunnerClient, RunnerError,
+                                    RunnerSettings, TestProfile, detect_cpu_count)
 
 log = logging.getLogger("a2a_link.local_runner")
 PROJECT = Path(__file__).resolve().parents[1]
@@ -96,6 +98,48 @@ def ensure_local_runner(base_url: str) -> None:
             subprocess.Popen(argv, creationflags=flags, **options)
 
 
+_PYTEST = re.compile(r"""(?:"([^"]*python[\d.]*(?:\.exe)?)"|([^\s"&|;]*python[\d.]*(?:\.exe)?))"?\s+-m\s+pytest\b""", re.I)
+_OWN_CHOICE = re.compile(r"(?:^|\s)(?:-n(?:[\s=\d]|auto|logical)|--numprocesses|--dist|--pdb|(?:-p\s*)?no:xdist)")
+
+
+def _interpreter(argv: list[str]) -> list[str] | None:
+    """The start of the command that runs Python for pytest, also inside a shell line or WSL."""
+    for i in range(1, len(argv) - 1):
+        if argv[i:i + 2] == ["-m", "pytest"]:
+            return argv[:i]
+    program = Path(argv[0])
+    if program.stem.lower() in ("pytest", "py.test"):
+        return [str(program.with_name("python.exe" if os.name == "nt" else "python"))]
+    found = _PYTEST.search(" ".join(argv))
+    return [found[1] or found[2]] if found else None
+
+
+def _has_xdist(interpreter: list[str]) -> bool:
+    env = {k: v for k, v in os.environ.items() if k.upper() in PASSTHROUGH_ENV}
+    try:
+        return subprocess.run([*interpreter, "-c", "import xdist"], cwd=runner_dir(), env=env, timeout=30,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def choose_workers(command: TestCommand, cpu_count: int) -> int | None:
+    """How many pytest processes to use; None leaves the command as it is.
+
+    Half of the logical CPUs by default: the computer stays usable and tests with time limits
+    are not starved. A command that sets its own number, or has no pytest-xdist, is not changed.
+    """
+    argv = list(command.argv)
+    workers = command.workers or max(1, cpu_count // 2)
+    if workers == 1 or _OWN_CHOICE.search(" ".join(argv)):
+        return None
+    interpreter = _interpreter(argv)
+    if interpreter is None:  # e.g. a script that starts pytest: only when asked for
+        return command.workers
+    return workers if _has_xdist(interpreter) else None
+
+
 class ApprovedTests:
     """Resolve job profiles against the commands the user approved, read fresh for each job."""
 
@@ -103,8 +147,9 @@ class ApprovedTests:
         command = TestStore().find(name) if isinstance(name, str) else None
         if command is None:
             raise ProfileError(f"test {name!r} is not approved on this computer")
-        return TestProfile.parse({"argv": list(command.argv), "cwd": command.directory or None,
-                                  "timeout_s": command.timeout_s})
+        profile = TestProfile.parse({"argv": list(command.argv), "cwd": command.directory or None,
+                                     "timeout_s": command.timeout_s})
+        return replace(profile, pytest_workers=choose_workers(command, detect_cpu_count()))
 
 
 def _registration_secret() -> str:

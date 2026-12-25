@@ -386,8 +386,117 @@ def test_the_request_list_names_the_test_and_its_failures(repo, tmp_path):
     old = project_tests.profile_id(project.key, project.name, "unit tests",
                                    project_tests.make_command(project, [*COMMAND, "--lf"]))
     named = store.names([old, "Other-full-0123456789ab", "a2a-full-suite", {"argv": ["x"]}])
-    assert named == [{"project": "Shop", "name": "unit tests"}, {"project": None, "name": "Other-full"},
-                     {"project": None, "name": "a2a-full-suite"}, None]
+    assert named == [{"project": "Shop", "name": "unit tests", "runs_on": None},
+                     {"project": None, "name": "Other-full", "runs_on": None},
+                     {"project": None, "name": "a2a-full-suite", "runs_on": None}, None]
+    current = project_tests.profile_id(project.key, project.name, "unit tests", command)
+    here = project_tests.runs_on(command)
+    assert store.names([current])[0]["runs_on"] == here
+    store.approve(store.propose(project, "unit tests", project_tests.make_command(project, [*COMMAND, "-x"])))
+    assert store.names([current])[0]["runs_on"] == here, "a replaced command keeps its place in the history"
+
+
+def test_a_trusted_project_is_not_asked_again(repo, no_submit, tmp_path):
+    api, page = TestClient(create_app(str(tmp_path / "trust.db"))), {"Sec-Fetch-Site": "same-origin"}
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    first = store.propose(project, "unit", project_tests.make_command(project, COMMAND))
+    store.propose(project, "slow", project_tests.make_command(project, [*COMMAND, "-x"]))
+    assert api.post(f"/test-approvals/{first}/trust").status_code == 403
+    api.post(f"/test-approvals/{first}/trust", headers=page).raise_for_status()
+    assert store.pending() == {} and set(store.tests(project)) == {"unit", "slow"}
+    args = {"cwd": str(repo), "name": "new", "command": [*COMMAND, "--lf"]}
+    asked = []
+    _, res = _call(build_server(), "start_tests", args, answer(False, asked))
+    assert _payload(res)["status"] == "queued" and asked == []
+    [row] = store.projects()
+    assert row["trusted"] and api.post(f"/test-projects/{row['id']}/ask").status_code == 403
+    api.post(f"/test-projects/{row['id']}/ask", headers=page).raise_for_status()
+    _, res = _call(build_server(), "start_tests", {**args, "name": "newer"})
+    assert _payload(res)["status"] == "needs_approval" and _payload(res)["approval_id"] in store.pending()
+
+
+def test_the_chat_form_can_allow_the_whole_project(repo, no_submit):
+    async def always(_context, _params):
+        return ElicitResult(action="accept", content={"approve": True, "whole_project": True})
+    args = {"cwd": str(repo), "name": "unit", "command": COMMAND}
+    _call(build_server(), "start_tests", args, always)
+    _, res = _call(build_server(), "start_tests", {**args, "name": "second"})
+    assert _payload(res)["status"] == "queued"
+
+
+def test_trust_covers_only_its_own_project(repo, tmp_path):
+    other = tmp_path / "Other"
+    other.mkdir()
+    git(other, "init")
+    store = project_tests.TestStore()
+    mine, theirs = (project_tests.find_project(str(path)) for path in (repo, other))
+    command = project_tests.make_command(mine, COMMAND)
+    store.trust_project_of(store.propose(mine, "unit", command))
+    assert store.allows(mine, "any", command) and not store.allows(theirs, "unit", command)
+    assert not store.save_allowed(theirs, "unit", command) and store.tests(theirs) == {}
+
+
+def test_the_process_count_is_kept_without_asking(repo, no_submit):
+    server, asked = build_server(), []
+    args = {"cwd": str(repo), "name": "unit"}
+    for extra in ({"command": COMMAND}, {"workers": 1}, {"command": COMMAND}, {}):
+        _, res = _call(server, "start_tests", {**args, **extra}, answer(True, asked))
+        assert _payload(res)["status"] == "queued"
+    assert len(asked) == 1 and [sent[2].workers for sent in no_submit] == [None, 1, 1, 1]
+    _, res = _call(server, "start_tests", {**args, "workers": 0}, answer(True, asked))
+    assert no_submit[-1][2].workers is None and len(asked) == 1
+    _, res = _call(server, "start_tests", {**args, "workers": 999})
+    assert "workers must be" in _payload(res)["error"]
+
+
+def test_a_queued_job_survives_a_replaced_command_only_while_it_is_allowed(repo):
+    project, store = project_tests.find_project(str(repo)), project_tests.TestStore()
+    first, second = (project_tests.make_command(project, [*COMMAND, *more]) for more in ([], ["-x"]))
+    queued = store.propose(project, "unit", first)
+    store.trust_project_of(queued)
+    assert store.save_allowed(project, "unit", second) and store.find(queued) == first
+    store.set_trusted(store.projects()[0]["id"], False)
+    assert store.find(queued) is None
+
+
+@pytest.mark.parametrize("argv, place", [
+    (["C:/app/.venv/Scripts/python.exe", "-m", "pytest", "tests/wsl"], "Windows"),
+    (["C:/Windows/system32/wsl.exe", "-d", "Ubuntu-24.04", "--", "python3", "-m", "pytest"], "WSL · Ubuntu-24.04"),
+    (["C:/Windows/system32/cmd.exe", "/d", "/c", "cd backend && wsl -d Tests -- pytest"], "WSL · Tests"),
+    (["C:/Windows/system32/cmd.exe", "/d", "/c", "cd backend && python -m pytest -q"], "Windows")])
+def test_the_place_names_windows_or_the_wsl_distribution(argv, place, monkeypatch):
+    monkeypatch.setattr(project_tests, "PLATFORM", "windows")
+    assert project_tests.runs_on(project_tests.TestCommand(tuple(argv))) == place
+
+
+@pytest.mark.parametrize("argv, workers, xdist, expected", [
+    (["py/python.exe", "-m", "pytest", "-q"], None, True, 8),
+    (["cmd.exe", "/c", "prepare && py/python.exe -m pytest -q"], None, True, 8),
+    (["py/python.exe", "-m", "pytest", "-q"], None, False, None),
+    (["py/python.exe", "-m", "pytest", "-n", "4"], None, True, None),
+    (["py/python.exe", "-m", "pytest", "-q"], 1, True, None),
+    (["py/python.exe", "-m", "pytest", "-q"], 3, True, 3),
+    (["py/python.exe", "scripts/pre-push.py"], None, True, None),
+    (["py/python.exe", "scripts/pre-push.py"], 4, True, 4)])
+def test_pytest_uses_half_of_the_cpus_unless_told_otherwise(argv, workers, xdist, expected, monkeypatch):
+    seen = []
+    monkeypatch.setattr(local_runner, "_has_xdist", lambda python: seen.append(python) or xdist)
+    command = project_tests.TestCommand(tuple(argv), workers=workers)
+    assert local_runner.choose_workers(command, 16) == expected
+    assert all(python == ["py/python.exe"] for python in seen)
+
+
+def test_a_job_runs_in_several_processes_and_reports_them(repo, live, monkeypatch):
+    monkeypatch.setattr(local_runner, "ensure_local_runner", lambda *_: None)
+    monkeypatch.setattr(local_runner, "detect_cpu_count", lambda: 4)
+    (repo / "test_shop.py").write_text(
+        "import os, pytest\n@pytest.mark.parametrize('n', range(8))\n"
+        "def test_worker(n): assert os.environ['PYTEST_XDIST_WORKER_COUNT'] == '2'\n", encoding="utf-8")
+    project, command = approve(repo, COMMAND)
+    sent = project_tests.submit(live, project, "unit", command)
+    local_runner.serve(live.base_url, idle_exit_s=0.5, settings=RunnerSettings(idle_poll_s=0.1))
+    out = project_tests.fetch_result(live, sent["request_id"])
+    assert out["status"] == "succeeded" and out["workers"] == 2, out
 
 
 @pytest.mark.parametrize("last, counts", [
@@ -416,7 +525,7 @@ def test_the_api_lists_names_counts_and_failed_tests(repo, monkeypatch):
                         client=("127.0.0.1", 5000))
     with client:
         listed = client.get("/test-requests").json()["requests"][0]
-    assert listed["test"] == {"project": None, "name": "Shop-unit"}
+    assert listed["test"] == {"project": None, "name": "Shop-unit", "runs_on": None}
     assert listed["jobs"][0]["summary"] == "1 failed, 200 passed"
     assert listed["jobs"][0]["failed"] == ["test_price"]
     assert listed["jobs"][1]["summary"] is None and listed["jobs"][1]["failed"] == []
