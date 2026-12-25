@@ -85,6 +85,9 @@ class IssueService:
     def get_test_request(self, request_id: str, **scope: str) -> dict[str, Any]:
         return self._request("GET", f"/test-requests/{request_id}", params=scope)
 
+    def cancel_test_request(self, request_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/test-requests/{request_id}/cancel")
+
     def test_log(self, request_id: str, job_id: str, offset: int, limit: int) -> dict[str, Any]:
         return self._request("GET", f"/test-requests/{request_id}/log",
                              params={"job_id": job_id, "offset": offset, "limit": limit})

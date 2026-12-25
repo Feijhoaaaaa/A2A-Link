@@ -104,6 +104,17 @@ def summarize(stdout: str, stderr: str = "", *, succeeded: bool, error: str | No
     return {**out, "failures": failures or "no output"}
 
 
+_FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) ([^\[\]]+?\.py(?:::[^\[\]]+?(?:\[.*?\])?)?)(?= - |$)", re.M)
+
+
+def failed_tests(text: str) -> tuple[list[str], int]:
+    """Node IDs from pytest's closing list, and how many failures pytest counted."""
+    text = _unindented(clean(text))
+    counted = sum(int(n) for n in re.findall(r"(\d+) (?:failed|errors?)\b", _totals(text, False) or ""))
+    rows = _FAILED_TEST.findall(text)
+    return list(dict.fromkeys(rows)), counted if len(rows) < counted else len(rows)
+
+
 def headline(result: dict | None) -> tuple[str | None, list[str]]:
     """One line for a list: the counts, and the names of failed tests."""
     text = "\n".join(_unindented(clean((result or {}).get(name) or "")) for name in ("stdout_tail", "stderr_tail"))

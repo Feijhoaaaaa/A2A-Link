@@ -187,7 +187,7 @@
   </table></div>
   <aside id="details" class="job" aria-labelledby="d-title">
     <h3><span id="d-title"></span><button id="d-close">Close</button></h3>
-    <div id="d-meta"></div>
+    <div id="d-meta"></div><div class="actions" id="d-chats"></div>
     <details><summary>Model selection reason</summary><pre id="d-reason"></pre></details>
     <details><summary>Task description</summary><pre id="d-desc"></pre></details>
     <details><summary>Workspace and changes</summary><pre id="d-workspace"></pre></details>
@@ -218,6 +218,7 @@
 <h3>Tests</h3><p class="muted">Run long test suites in the background and get back only counts and failures.</p>
 <dl class="commands">
 <div><dt><code>list_tests</code></dt><dd>Shows the test commands you approved for a project.</dd><dd class="say">“Which tests can you run here?”</dd></div>
+<div><dt><code>cancel_tests</code></dt><dd>Stops tests that wait, are queued or are running.</dd><dd class="say">“Cancel the tests.”</dd></div>
 <div><dt><code>start_tests</code></dt><dd>Runs an approved test on a copy of the current code. A new command needs your approval once, unless you always allow the project on the Test jobs page.</dd><dd class="say">“Run the backend tests in the background.”</dd></div>
 <div><dt><code>get_test_result</code></dt><dd>Returns the counts and only the failing tests with their place in the code.</dd><dd class="say">“Did the tests pass?”</dd></div>
 </dl>
@@ -225,6 +226,8 @@
 <dl class="commands">
 <div><dt><code>delegate_to_claude</code></dt><dd>Gives a task to Claude Code, by default on its own branch.</dd><dd class="say">“Let Claude review this change.”</dd></div>
 <div><dt><code>delegate_to_codex</code></dt><dd>Gives a task to Codex, by default on its own branch.</dd><dd class="say">“Ask Codex for a second opinion.”</dd></div>
+<div><dt><code>continue_delegation</code></dt><dd>Goes on with a finished or interrupted delegation in the same session and branch.</dd><dd class="say">“Let Codex finish the task that ran out of time.”</dd></div>
+<div><dt><code>cancel_delegation</code></dt><dd>Stops a delegation of this chat and keeps its file changes.</dd><dd class="say">“Stop the delegated task.”</dd></div>
 <div><dt><code>get_delegation_result</code></dt><dd>Collects the result of a delegated task.</dd><dd class="say">“Is the delegated task finished?”</dd></div>
 <div><dt><code>get_delegation_log</code></dt><dd>Shows what the delegated agent is doing now.</dd><dd class="say">“Show me what Codex is doing.”</dd></div>
 <div><dt><code>list_delegations</code></dt><dd>Lists recent delegated tasks and their status.</dd><dd class="say">“List the recent delegations.”</dd></div>
@@ -397,19 +400,27 @@
         ["Input", count(u.input)],["Of which cached",count(u.cached)],
         ["Cache writes",u.write==null?"—":count(u.write+(u.write_1h||0))],
         ["Output",count(u.output)],["Of which reasoning",count(u.reasoning)],
-        ["Estimated cost",amount(t.estimated_cost,t.unit)],["Observed usage cost",amount(t.observed_cost,t.unit)]
+        ["Estimated cost",t.estimated_range ? `${amount(t.estimated_cost,t.unit)} (${amount(t.estimated_range[0],t.unit)} to ${amount(t.estimated_range[1],t.unit)})` : amount(t.estimated_cost,t.unit)],
+        ["Observed usage cost",(t.cost_partial ? "At least " : "") + amount(t.observed_cost,t.unit)]
       ]) + "<h4>Session</h4>" + fields([
-        ["Chat ID",t.session_id],["Delegation ID",id],["Started",when(t.created_at)],
+        ["Chat ID",t.session_id],["Delegated from chat",t.parent_chat?.session_id],["Delegation ID",id],["Continues",t.continues],["Started",when(t.created_at)],
         ["Project",t.project || "Unassigned"],["Agent messages",t.message_count],["Tool calls",t.tool_count],
         ["Duration",duration(t)],["Finished",runningTask(t)?null:when(t.updated_at)],
         ["Directory",t.workspace?.cwd],["Branch",t.workspace?.branch]
       ]);
+      const chat = t.session_id && !runningTask(t) && resumeCommand({adapter_type:t.agent, session_id:t.session_id, cwd:t.workspace?.cwd});
+      const parent = t.parent_chat && resumeCommand(t.parent_chat);
+      const chats = (chat ? `<button type="button" data-copy="${esc(chat)}">Copy command to resume this chat</button>` : "") +
+        (parent ? `<button type="button" data-copy="${esc(parent)}">Copy command to resume the delegating chat</button>` : "");
+      if ($("d-chats").dataset.shown !== chats) {  // a redraw would hide "Copied"
+        $("d-chats").innerHTML = $("d-chats").dataset.shown = chats;
+      }
       $("d-reason").textContent = (t.selection_reason || "Unavailable") + (t.estimate ?
         `\nEstimated input ${count(t.estimate.input)}, output ${count(t.estimate.output)} including ${count(t.estimate.reasoning)} reasoning. Historical samples: ${t.sample_count}.` : "");
       $("d-desc").textContent = t.description || "";
       $("d-workspace").textContent = t.workspace ? JSON.stringify(t.workspace,null,2) : "Unavailable";
       const stopped = t.status==="cancelled";
-      const out = stopped ? [t.reason || "Stopped by user", t.error].filter(Boolean).join("\n") : t.status==="done" ? t.result : t.error;
+      const out = stopped ? [t.reason || `Stopped by ${t.cancelled_by || "user"}`, t.error].filter(Boolean).join("\n") : t.status==="done" ? t.result : t.error;
       $("d-out-wrap").style.display = out ? "" : "none";
       $("d-out-label").textContent = stopped ? "Stop reason" : t.status==="done" ? "Result" : "Error";
       $("d-out").textContent = out || "";
@@ -544,7 +555,7 @@
     $("issues").innerHTML = list.length ? list.map(renderIssue).join("") : '<span class="muted">no issues</span>';
   }
 
-  $("issues").addEventListener("click", async e => {
+  for (const id of ["issues", "d-chats"]) $(id).addEventListener("click", async e => {
     const button = e.target.closest("button[data-copy]");
     if (button) await copyHandleValue(button);
   });
@@ -559,7 +570,7 @@
 
   const badge = s => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
   const targetText = t => typeof t === "string" ? t : (t && Array.isArray(t.labels) ? t.labels.join(" + ") : JSON.stringify(t));
-  const placeText = t => t && Array.isArray(t.labels) && t.labels.includes("local") ? "this computer" : targetText(t);
+  const placeText = t => t && Array.isArray(t.labels) && t.labels.some(l => l === "local" || l === "local-parallel") ? "this computer" : targetText(t);
   // Where the tests really run. A command that starts WSL is claimed by the Windows runner, so
   // the runner's platform alone would mislead; without the command only "this computer" is certain.
   const runsOn = (r, j) => r.test && r.test.runs_on || placeText(j.target);

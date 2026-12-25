@@ -48,24 +48,77 @@ def observe(meta, event, rates):
         for key, n in meta.get("tokens", {}).items():
             tokens[key] = tokens.get(key, 0) + n
     else:
-        cached = usage.get("cache_read_input_tokens", usage.get("cacheReadInputTokens", 0))
-        writes = usage.get("cache_creation_input_tokens", usage.get("cacheCreationInputTokens", 0))
-        hour = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens", 0)
-        tokens = dict(input=inp + cached, cached=cached, output=out, write=writes-hour, write_1h=hour)
+        tokens = _claude_tokens(usage)
     model = meta.get("confirmed_model") or meta.get("model")
     meta.update(tokens=tokens, observed_cost=price(tokens, rates.get(model)))
     if len(models) > 1 and "inputTokens" not in models:
         meta.update(confirmed_model="Multiple models", observed_cost=event.get("total_cost_usd"))
 
 
-def confirm_codex(meta, rates):
-    sid = meta.get("session_id")
-    if not sid or not re.fullmatch(r"[a-zA-Z0-9-]+", sid):
+def _claude_tokens(usage):
+    cached = usage.get("cache_read_input_tokens", usage.get("cacheReadInputTokens", 0))
+    writes = usage.get("cache_creation_input_tokens", usage.get("cacheCreationInputTokens", 0))
+    hour = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens", 0)
+    return dict(input=usage.get("input_tokens", usage.get("inputTokens")) + cached, cached=cached,
+                output=usage.get("output_tokens", usage.get("outputTokens")), write=writes-hour, write_1h=hour)
+
+
+def claude_request(event, requests):
+    """Remember the usage of each model request, for a run that ends before its final report."""
+    message = event.get("message") or {}
+    usage = message.get("usage") or {}
+    if event.get("type") == "assistant" and message.get("id") and all(
+            isinstance(usage.get(k), int) for k in ("input_tokens", "output_tokens")):
+        requests[message["id"]] = usage
+
+
+def claude_partial(meta, requests, rates):
+    """Usage of an interrupted run. Claude reports output early, so the cost is a lower bound."""
+    if "tokens" in meta or not requests:
         return
+    rows = [_claude_tokens(usage) for usage in requests.values()]
+    tokens = {key: sum(row[key] for row in rows) for key in rows[0]}
+    meta.update(tokens=tokens, cost_partial=True,
+                observed_cost=price(tokens, rates.get(meta.get("confirmed_model") or meta.get("model"))))
+
+
+def _codex_transcript(sid):
+    if not sid or not re.fullmatch(r"[a-zA-Z0-9-]+", sid):
+        return None
     root = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-    transcript = next(root.rglob(f"*-{sid}.jsonl"), None)
+    return next(root.rglob(f"*-{sid}.jsonl"), None)
+
+
+def codex_totals(sid):
+    """Tokens of the whole session so far, which Codex saves after every model request."""
+    transcript = _codex_transcript(sid)
+    if not transcript:
+        return None
+    total = None
+    with transcript.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if '"token_count"' in line:
+                try:
+                    found = (json.loads(line).get("payload") or {}).get("info") or {}
+                except ValueError:  # the last line of a stopped session can be cut off
+                    continue
+                total = found.get("total_token_usage") or total
+    if not total:
+        return None
+    return dict(input=total["input_tokens"], cached=total.get("cached_input_tokens", 0),
+                output=total["output_tokens"], reasoning=total.get("reasoning_output_tokens", 0))
+
+
+def confirm_codex(meta, rates, before=None):
+    """before: totals of a continued session at its start, so only the new part is counted."""
+    sid = meta.get("session_id")
+    transcript = _codex_transcript(sid)
     if not transcript:
         return
+    if (before or "tokens" not in meta) and (total := codex_totals(sid)):
+        if before and all(total[k] >= before[k] for k in total):
+            total = {k: total[k] - before[k] for k in total}
+        meta.update(tokens=total, observed_cost=price(total, rates.get(meta.get("model"))))
     with transcript.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if '"turn_context"' not in line and '"thread_settings_applied"' not in line:

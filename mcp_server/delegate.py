@@ -25,11 +25,11 @@ from balancer.tasklog import TaskLog, fmt_elapsed, read_tail
 from mcp_server.balancer_startup import ensure_balancer
 from mcp_server.cli_executor import run_cli_task
 from mcp_server.codex_sandbox import BlockedCommands, proxy_ports_env
-from mcp_server.delegation_usage import observe, confirm_codex
+from mcp_server.delegation_usage import claude_partial, claude_request, codex_totals, confirm_codex, observe
 from mcp_server.process import ProcessCancelled
 from mcp_server.progress import (claude_result, claude_usage, claude_weekly_usage, codex_last_message,
                                  format_claude_event, format_codex_event, parse_event, repair_mojibake)
-from mcp_server.worktree import Workspace, finalize, prepare
+from mcp_server.worktree import Workspace, finalize, prepare, reopen
 
 DEPTH_ENV = "A2A_LINK_DELEGATION_DEPTH"
 MAX_WAIT_S = 55  # stay below the common 60 s MCP client tool timeout
@@ -42,6 +42,11 @@ PREAMBLE = (
     "decisions and reasons, paths, errors, caveats. "
     "Finish with a short summary: files changed, commands run and their results, "
     "and anything left undone.\n\nTask:\n{prompt}"
+)
+RESUME_PROMPT = (
+    "[A2A_Link] Your previous turn in this session ended early ({ended}). Its file changes are kept. "
+    "Check the current state of the files, then finish the original task without repeating what is "
+    "done. End with the same kind of summary."
 )
 SKILLS_NOTE = "Read these instructions first and apply what fits the task:\n{paths}\n"
 
@@ -145,11 +150,45 @@ def codex_command(prompt: str, last_message_file: str | None = None) -> list[str
 AGENT_COMMANDS = {"claude": claude_command, "codex": codex_command}
 
 
+def resume_command(command: list[str], session_id: str) -> list[str]:
+    """Turn the command for a new session into one that continues a saved session."""
+    if command[0] == "claude":
+        return [*command[:3], "--resume", session_id, *command[3:]]
+    if command[0] != "codex":
+        return command
+    options = command[2:-1]
+    at = options.index("-s")  # `codex exec resume` takes the sandbox only as a setting
+    options[at:at + 2] = ["-c", f'sandbox_mode="{options[at + 1]}"']
+    return ["codex", "exec", "resume", *options, session_id, command[-1]]
+
+
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 60, 7200
 
 
 def default_timeout_s() -> int:
     return int(os.environ.get("A2A_LINK_DELEGATE_TIMEOUT_S", "600"))
+
+
+def parent_chat() -> dict | None:
+    """The chat this server belongs to, so the user can find and resume it from the task."""
+    for agent, name in (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")):
+        if re.fullmatch(r"[A-Za-z0-9-]{1,64}", session_id := os.environ.get(name, "")):
+            return {"adapter_type": agent, "session_id": session_id,
+                    "cwd": _claude_folder(session_id) if agent == "claude" else None}
+    return None
+
+
+def _claude_folder(session_id: str) -> str | None:
+    """The folder a chat started in; `claude --resume` finds the chat only from there."""
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    try:
+        with next(root.glob(f"*/{session_id}.jsonl")).open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if '"cwd"' in line and (cwd := json.loads(line).get("cwd")):
+                    return cwd
+    except (OSError, StopIteration, ValueError, AttributeError):
+        pass
+    return os.environ.get("CLAUDE_PROJECT_DIR")
 
 
 def heartbeat_s() -> float:
@@ -211,6 +250,8 @@ class Job:
     error: str | None = None
     workspace: Workspace | None = None
     blocked: BlockedCommands = field(default_factory=BlockedCommands)
+    requests: dict = field(default_factory=dict)  # usage of each Claude request
+    before: dict | None = None  # tokens a continued Codex session had used already
     started: float = field(default_factory=time.monotonic)
     finished: float | None = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -229,9 +270,13 @@ class Job:
         if out["status"] == "done":
             out["result"] = self.result
         elif out["status"] == "cancelled":
-            out.update(cancelled_by="user", retry_allowed=False, partial_changes_preserved=True)
+            by = self.metadata.get("cancelled_by", "user")
+            out.update(cancelled_by=by, retry_allowed=by == "agent", partial_changes_preserved=True)
         elif out["status"] == "failed":
             out["error"] = self.error
+            if self.metadata.get("session_id"):
+                out["hint"] = ("continue_delegation with this task_id goes on in the same session and "
+                               "directory, for example after a time limit.")
         else:
             out["hint"] = ("Still running. Call get_delegation_result with this task_id; "
                            "get_delegation_log shows live progress.")
@@ -251,7 +296,7 @@ class DelegationManager:
               timeout_s: int | None = None, isolation: str = "auto", *,
               title: str | None = None, profile: str | None = None, model: str | None = None,
               effort: str | None = None, selection_reason: str | None = None,
-              skills: list[str] | None = None) -> dict:
+              skills: list[str] | None = None, continues: dict | None = None) -> dict:
         if agent not in AGENT_COMMANDS:
             raise ValueError(f"unknown agent {agent!r}; known: {sorted(AGENT_COMMANDS)}")
         if current_depth() >= max_depth():
@@ -278,7 +323,8 @@ class DelegationManager:
                 ensure_balancer(c, self.balancer_url)
                 selection = dict(source_dir=os.path.abspath(cwd), title=title, profile=profile, model=model, effort=effort,
                                  selection_reason=selection_reason,
-                                 orchestrator=os.getenv("A2A_LINK_ORCHESTRATOR"))
+                                 orchestrator=os.getenv("A2A_LINK_ORCHESTRATOR"), parent_chat=parent_chat(),
+                                 **({"continues": continues["id"]} if continues else {}))
                 response = c.post("/tasks", json={"description": prompt, "model_hint": agent,
                                                   "selection": selection})
                 if response.status_code == 422:
@@ -302,7 +348,7 @@ class DelegationManager:
         log.write(f"delegated to {agent} (task {task_id})")
         log.write(f"task: {' '.join(prompt.split())[:300]}")
         try:
-            workspace = prepare(cwd, task_id, isolation)
+            workspace = reopen(continues["workspace"]) if continues else prepare(cwd, task_id, isolation)
         except (RuntimeError, OSError) as e:
             log.write(f"failed before start: {e}")
             receipt = self._report(task_id, "failed", str(e))
@@ -331,7 +377,8 @@ class DelegationManager:
         if instructions:
             prompt = SKILLS_NOTE.format(paths="\n".join(map(str, instructions))) + prompt
         options = {"skills": instructions} if instructions and agent == "claude" else {}
-        command = AGENT_COMMANDS[agent](wrap_prompt(prompt, cwd, workspace.branch, agent), last_msg, **options)
+        text = prompt if continues else wrap_prompt(prompt, cwd, workspace.branch, agent)
+        command = AGENT_COMMANDS[agent](text, last_msg, **options)
         if command[0] == agent:
             flags = ["--model", meta["model"]]
             if agent == "codex":
@@ -340,9 +387,51 @@ class DelegationManager:
             else:
                 command[3:3] = flags + ["--effort", meta["effort"], "--name", meta["title"]]
             log.write(f'{meta["title"]} | {meta["profile"]} | {meta["model"]} / {meta["effort"]}')
+        if continues:
+            command = resume_command(command, continues["session_id"])
+            log.write(f"continues task {continues['id']}")
+            if agent == "codex":
+                job.before = codex_totals(continues["session_id"])
         threading.Thread(target=self._run,
                          args=(job, log, command, cwd, timeout_s or default_timeout_s(), env, last_msg),
                          daemon=True, name=f"delegate-{task_id}").start()
+        return job.view()
+
+    def resume(self, task_id: str, prompt: str | None = None, timeout_s: int | None = None) -> dict:
+        """Go on in the saved session and workspace of a finished or interrupted delegation."""
+        old = self.wait(task_id, 0)
+        if old["status"] not in ("done", "failed", "cancelled"):
+            return {"task_id": task_id, "status": "refused",
+                    "error": old.get("error") or f"this delegation is {old['status']}; wait for it or cancel it first"}
+        if not old.get("session_id") or not old.get("workspace"):
+            return {"task_id": task_id, "status": "refused",
+                    "error": "this delegation has no saved session to continue"}
+        try:  # before a new task is recorded
+            workspace = reopen(old["workspace"])
+        except RuntimeError as exc:
+            return {"task_id": task_id, "status": "refused", "error": str(exc)}
+        ended = {"done": "it had finished", "cancelled": "it was stopped"}.get(
+            old["status"], (old.get("error") or "").split("\n\n[workspace]")[0].strip().split("\n")[-1][:200])
+        return self.start(old["agent"], (prompt or "").strip() or RESUME_PROMPT.format(ended=ended),
+                          workspace.cwd, timeout_s, continues={**old, "id": task_id})
+
+    def cancel(self, task_id: str, reason: str = "") -> dict:
+        """Stop a delegation that this session started."""
+        job = self.jobs.get(task_id)
+        if job is None:
+            return {"task_id": task_id, "status": "refused",
+                    "error": "only delegations of this session can be cancelled here; "
+                             "the user can stop others on the A2A Link page"}
+        if job.done.is_set():
+            return job.view()
+        try:
+            with self._client() as client:
+                reply = client.post(f"/tasks/{task_id}/cancel", json={"reason": reason[:500], "by": "agent"})
+                if reply.is_error and reply.status_code != 409:  # 409: it has just finished
+                    reply.raise_for_status()
+        except httpx.HTTPError as exc:
+            return {"task_id": task_id, "status": "error", "error": f"A2A Link: {exc}"}
+        job.done.wait(20)
         return job.view()
 
     def _line_handler(self, job: Job, log: TaskLog):
@@ -357,6 +446,8 @@ class DelegationManager:
                 return
             if job.agent == "codex":
                 job.blocked.observe(event)
+            else:
+                claude_request(event, job.requests)
             if job.metadata:
                 try:
                     observe(job.metadata, event, job.rates)
@@ -380,8 +471,9 @@ class DelegationManager:
                     state = client.post(f"/tasks/{job.task_id}/progress", timeout=2,
                                         json={"metadata": self._metadata(job)}).raise_for_status().json()
                 if state["status"] == "stopping":
-                    job.metadata["reason"] = state.get("reason", "")
-                    log.write("Stop requested by user")
+                    job.metadata.update(reason=state.get("reason", ""),
+                                        cancelled_by=state.get("cancelled_by", "user"))
+                    log.write(f"Stop requested by {job.metadata['cancelled_by']}")
                     return True
             except (httpx.HTTPError, ValueError, KeyError) as exc:
                 log.write(f"Control connection failed: {exc}")
@@ -418,7 +510,7 @@ class DelegationManager:
                 job.error = (err or out or "").strip()[-2000:] or f"exit code {code}"
         except ProcessCancelled:
             job.status = "cancelled"
-            job.metadata.update(partial_changes_preserved=True, cancelled_by="user", retry_allowed=False)
+            job.metadata["partial_changes_preserved"] = True
         except Exception as e:  # never leave a job hanging
             job.status, job.error = "failed", f"{type(e).__name__}: {e}"
         finally:
@@ -429,9 +521,11 @@ class DelegationManager:
                     log.write(f"Temporary file cleanup failed: {exc}")
         if job.agent == "codex":
             try:
-                confirm_codex(job.metadata, job.rates)
+                confirm_codex(job.metadata, job.rates, job.before)
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 log.write(f"Could not confirm model: {exc}")
+        else:
+            claude_partial(job.metadata, job.requests, job.rates)
         try:
             if job.workspace is not None:
                 finalize(job.workspace, job.result or job.error or "")

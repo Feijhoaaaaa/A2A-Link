@@ -29,22 +29,38 @@ def price(tokens, rates):
 CLAUDE_STARTUP_TOKENS = 13_000
 
 
-def estimate(level, effort, prompt, samples, startup=0):
+# Context of the first Codex request, measured the same way.
+CODEX_STARTUP_TOKENS = 23_000
+
+
+def estimate(level, effort, prompt, samples, startup=0, cache=True):
     size = max(1, math.ceil(len(prompt.encode()) / 3))
     if samples:
         typical = {key: int(statistics.median(t.get(key, 0) for t in samples))
                    for key in ("input", "cached", "output", "reasoning", "write", "write_1h")}
         typical["input"] = max(size, typical["input"])
         return typical
-    # Cold-start assumptions for tool context, visible output and reasoning.
-    context, visible = [(1500, 300), (6000, 1000), (12000, 2000), (24000, 3000),
-                        (32000, 4000), (40000, 5000)][LEVELS.index(level)]
+    # Without history: every request reads the whole context again, mostly from the cache. The number
+    # of requests, the context they add and the visible output follow measured delegations.
+    requests, added, visible = [(3, 0, 300), (12, 20_000, 2500), (30, 35_000, 6000), (40, 45_000, 8000),
+                                (50, 50_000, 10_000), (60, 55_000, 12_000)][LEVELS.index(level)]
     reasoning = {"low": 128, "medium": 768, "high": 2048, "xhigh": 4096,
                  "max": 8192, "ultra": 16384}.get(effort, 0)
-    tokens = dict(input=size + context, cached=0, output=visible + reasoning, reasoning=reasoning)
-    if startup:  # written to the cache once, then read back by the next request
-        tokens.update(input=tokens["input"] + startup, cached=startup, write_1h=startup)
+    read = requests * ((startup or CODEX_STARTUP_TOKENS) + added)
+    tokens = dict(input=size + read, cached=0, output=visible + reasoning, reasoning=reasoning)
+    if startup:  # Claude reports what it writes to the cache separately
+        tokens.update(cached=read, write_1h=startup + added)
+    elif cache:
+        tokens["cached"] = read * 9 // 10
     return tokens
+
+
+def cost_range(costs):
+    """Tasks of one level differ a lot, so the fewer were measured, the wider the range."""
+    if not costs:
+        return None
+    spread = 1 + 4 / len(costs)
+    return [round(min(costs) / spread, 9), round(max(costs) * spread, 9)]
 
 
 def plan(conn, agent, prompt, request, windows):
@@ -81,13 +97,18 @@ def plan(conn, agent, prompt, request, windows):
         rates = cfg.get("rates", {}).get(model) or {}
         startup = CLAUDE_STARTUP_TOKENS if agent == "claude" and {"cached", "write_1h"} <= rates.keys() else 0
         # Usage recorded with a different startup context would skew the choice.
-        samples = [r["tokens"] for r in history if r.get("tokens") and r["profile"] == level
-                   and (r.get("confirmed_model") or r["model"]) == model and r["effort"] == effort
-                   and r.get("startup", 0) == startup][:20]
-        tokens = estimate(level, effort, prompt, samples, startup)
-        cost = price(tokens, rates)
+        similar = [r for r in history if r.get("tokens") and r["profile"] == level
+                   and r.get("startup", 0) == startup and not r.get("continues")]
+        exact = [r["tokens"] for r in similar if (r.get("confirmed_model") or r["model"]) == model
+                 and r["effort"] == effort][:20]
+        # The amount of work depends on the level more than on the model, so other models' tasks
+        # predict it better than fixed assumptions. It also compares all candidates on one basis.
+        samples = exact or [r["tokens"] for r in similar][:20]
+        tokens = estimate(level, effort, prompt, samples, startup, "cached" in rates)
+        costs = [c for t in samples if (c := price(t, rates)) is not None]
+        cost = statistics.median(costs) if costs else price(tokens, rates)
         options.append(dict(model=model, effort=effort, estimated_cost=cost, estimate=tokens,
-                            sample_count=len(samples), startup=startup))
+                            estimated_range=cost_range(costs), sample_count=len(exact), startup=startup))
     best = min(options, key=lambda x: x["estimated_cost"] if x["estimated_cost"] is not None else math.inf)
     return {**best, "profile": level, "unit": cfg.get("unit"), "rates": cfg.get("rates", {}),
             "orchestrator": request.orchestrator, "title": (request.title or "").strip() or

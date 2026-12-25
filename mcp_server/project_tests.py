@@ -16,17 +16,20 @@ from pathlib import Path
 
 import httpx
 
-from balancer.test_summary import summarize
+from balancer.test_summary import failed_tests, summarize
 from mcp_server.test_snapshot import SnapshotError, check_includes, create_snapshot
 
 PLATFORM = "windows" if os.name == "nt" else "linux"
 LOCAL_TARGET = {"labels": [PLATFORM, "local"]}
+PARALLEL_TARGET = {"labels": [PLATFORM, "local-parallel"]}
+ONLY_FAILED = "@failed-"  # in a job's profile, followed by the ID of a saved list of tests
 DEFAULT_TIMEOUT_S = 3600
 LOCK_WAIT_S = 10
 RETRY_S = 5
 MAX_PROBLEMS = 6  # in a row, before waiting is pointless
 FINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "lost", "partial"})
 MAX_WORKERS = 64
+FAILED_SUFFIX = " · failed only"
 MAX_OUTCOMES = 100
 START_LIMIT_S = 120  # between the approval and the request on the balancer
 WAITING_POLL_S = 3
@@ -259,7 +262,8 @@ class TestStore:
             self._write(data)
         return proposal
 
-    def start_when_approved(self, proposal: str, snapshot_sha256: str, url: str) -> str | None:
+    def start_when_approved(self, proposal: str, snapshot_sha256: str, url: str,
+                            parallel: bool = False) -> str | None:
         """Tie a copy of the code to a proposal. Returns the ID its test request will have."""
         with self._locked():
             data = self._read()
@@ -268,12 +272,26 @@ class TestStore:
                 return None
             runs = raw.setdefault("runs", {})
             for request_id, run in runs.items():
-                if (run["snapshot"], run["url"]) == (snapshot_sha256, url):
+                if (run["snapshot"], run["url"], run.get("parallel", False)) == (snapshot_sha256, url, parallel):
                     return request_id
             request_id = str(uuid.uuid4())
-            runs[request_id] = {"snapshot": snapshot_sha256, "url": url}
+            runs[request_id] = {"snapshot": snapshot_sha256, "url": url, **({"parallel": True} if parallel else {})}
             self._write(data)
             return request_id
+
+    def withdraw(self, request_id: str) -> bool:
+        """Drop a run that still waits for approval, and the question itself if nothing else needs it."""
+        with self._locked():
+            data = self._read()
+            for proposal, raw in data["pending"].items():
+                if raw.get("runs", {}).pop(request_id, None) is None:
+                    continue
+                if not raw["runs"]:
+                    del data["pending"][proposal]
+                self._settle(data, request_id, status="cancelled")
+                self._write(data)
+                return True
+        return False
 
     def waiting(self, request_id: str) -> dict | None:
         """The state of a request that the balancer does not know yet."""
@@ -406,9 +424,12 @@ class TestStore:
                 places[profile_id(key, entry["name"], name, command)] = runs_on(command)
         out = []
         for profile in profiles:
+            profile, only_failed, _ = profile.partition(ONLY_FAILED) if isinstance(profile, str) else (None, "", "")
             stem = re.sub(r"-[0-9a-f]{12}$", "", profile) if isinstance(profile, str) else None
-            out.append({**known.get(stem, {"project": None, "name": stem}), "runs_on": places.get(profile)}
-                       if stem else None)
+            row = {**known.get(stem, {"project": None, "name": stem}), "runs_on": places.get(profile)}
+            if only_failed:
+                row["name"] += FAILED_SUFFIX
+            out.append(row if stem else None)
         return out
 
     def find(self, profile: str) -> TestCommand | None:
@@ -438,41 +459,125 @@ def _upload_copy(service, project: Project, command: TestCommand) -> str:
     return artifact.sha256
 
 
-def run_after_approval(service, project: Project, proposal: str, command: TestCommand) -> str | None:
+def run_after_approval(service, project: Project, proposal: str, command: TestCommand, *,
+                       parallel: bool = False) -> str | None:
     """Keep a copy of the current code, so the test starts by itself once the user approves it."""
-    return TestStore().start_when_approved(proposal, _upload_copy(service, project, command), service.base_url)
+    return TestStore().start_when_approved(proposal, _upload_copy(service, project, command), service.base_url, parallel)
+
+
+def _start_runners(url: str, target: dict) -> None:
+    from mcp_server.local_runner import ensure_local_runner, parallel_lanes
+    for lane in range(1, parallel_lanes() + 1) if target == PARALLEL_TARGET else (0,):
+        ensure_local_runner(url, lane)
+
+
+def _failed_dir() -> Path:
+    return link_home() / "failed-tests"
+
+
+def save_failed(tests: list[str]) -> str:
+    folder = _failed_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("*.json"):
+        if time.time() - old.stat().st_mtime > 7 * 86400:
+            old.unlink(missing_ok=True)
+    list_id = uuid.uuid4().hex[:12]
+    (folder / f"{list_id}.json").write_text(json.dumps(tests), encoding="utf-8")
+    return list_id
+
+
+def load_failed(list_id: str) -> tuple[str, ...]:
+    if not re.fullmatch(r"[0-9a-f]{12}", list_id):
+        raise TestCommandError("unknown list of failed tests")
+    try:
+        return tuple(json.loads((_failed_dir() / f"{list_id}.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        raise TestCommandError("the list of failed tests is gone; start the whole test") from None
+
+
+def failed_before(service, request_id: str, project: Project, name: str, command: TestCommand) -> list[str]:
+    """The tests that failed in an earlier run of the same approved test."""
+    from mcp_server.local_runner import rerun_arguments
+    rerun_arguments(command)
+    view = service.get_test_request(request_id)
+    earlier = TestStore().names([view["profile"]])[0] or {}
+    if (earlier["project"], earlier["name"].removesuffix(FAILED_SUFFIX)) != (project.name, name):
+        raise TestCommandError(f"{request_id} is not a run of {name!r} in {project.name}")
+    if view["state"] != "failed":
+        raise TestCommandError(f"that run is {view['state']}; only a failed run has tests to repeat")
+    job, text, offset = view["jobs"][0], "", 0
+    while offset < job["log_stored_bytes"]:
+        page = service.test_log(request_id, job["job_id"], offset, 256 * 1024)
+        if page["next_offset"] <= offset:
+            break
+        text, offset = text + page["text"], page["next_offset"]
+    tests, counted = failed_tests(text)
+    if not tests or len(tests) < counted and len(re.findall(r"^\s*(?:FAILED|ERROR) ", text, re.M)) < counted:
+        raise TestCommandError(f"the log names {len(tests)} of {counted} failed tests; start the whole test")
+    return tests
+
+
+def _node_ids(tests: list[str], directory: str) -> list[str]:
+    """pytest prints paths from the folder it started in, but stores them from its root folder.
+
+    The root is any folder above the test, so every possible beginning is listed.
+    """
+    out = {}
+    for test in tests:
+        path, rest = re.match(r"(.+?\.py)(.*)", test, re.S).groups()
+        parts = os.path.normpath(os.path.join(directory, path)).replace("\\", "/").split("/")
+        out.update(dict.fromkeys("/".join(parts[i:]) + rest for i in range(len(parts))))
+    return list(out)
+
+
+def cancel(service, request_id: str) -> dict:
+    store = TestStore()
+    if not store.withdraw(request_id):
+        if (store.waiting(request_id) or {}).get("status") != "queued" or _known(service, request_id):
+            service.cancel_test_request(request_id)
+        else:
+            return {"status": "error", "request_id": request_id,
+                    "error": "the test is just starting; try again in a few seconds"}
+    return fetch_result(service, request_id, 15)
+
+
+def _known(service, request_id: str) -> bool:
+    return _view_or_waiting(service.get_test_request, request_id)[0] is not None
 
 
 def start_runs(runs: list[dict]) -> None:
     """Queue the runs that waited for an approval. A failure is what the agent then reads."""
     from mcp_server.issue_service import IssueService
-    from mcp_server.local_runner import ensure_local_runner
     for run in runs:
+        target = PARALLEL_TARGET if run.get("parallel") else LOCAL_TARGET
         try:
             IssueService(run["url"]).create_test_request(
-                request_id=run["request_id"], snapshot_sha256=run["snapshot"], targets=[LOCAL_TARGET],
+                request_id=run["request_id"], snapshot_sha256=run["snapshot"], targets=[target],
                 profile=run["profile"], session_ref=None)
         except Exception as exc:  # the approval itself is already saved
             TestStore().settle(run["request_id"], status="error",
                                error=f"approved, but the test could not start: {type(exc).__name__}: {exc}")
             continue
         try:
-            ensure_local_runner(run["url"])
+            _start_runners(run["url"], target)
         except OSError:
             pass  # fetch_result starts it again
 
 
-def submit(service, project: Project, name: str, command: TestCommand, *, session_ref=None) -> dict:
+def submit(service, project: Project, name: str, command: TestCommand, *, session_ref=None,
+           parallel: bool = False, only_failed: list[str] | None = None) -> dict:
     """Snapshot the checkout and queue the approved command for the local runner."""
-    from mcp_server.local_runner import ensure_local_runner
+    target = PARALLEL_TARGET if parallel else LOCAL_TARGET
+    profile = profile_id(project.key, project.name, name, command)
+    if only_failed:
+        profile += ONLY_FAILED + save_failed(_node_ids(only_failed, command.directory))
     sha256 = _upload_copy(service, project, command)
     request_id = str(uuid.uuid4())
     service.create_test_request(
-        request_id=request_id, snapshot_sha256=sha256, targets=[LOCAL_TARGET],
-        profile=profile_id(project.key, project.name, name, command), session_ref=session_ref)
-    ensure_local_runner(service.base_url)
+        request_id=request_id, snapshot_sha256=sha256, targets=[target], profile=profile, session_ref=session_ref)
+    _start_runners(service.base_url, target)
     return {"status": "queued", "request_id": request_id, "project": project.name, "test": name,
-            "runs_on": runs_on(command)}
+            "runs_on": runs_on(command), **({"only_failed": len(only_failed)} if only_failed else {})}
 
 
 def describe(view: dict) -> dict:
@@ -497,6 +602,8 @@ def describe(view: dict) -> dict:
             row["failures"] = result["error"]
         jobs.append(row)
     out = {"status": view["state"], "request_id": view["request_id"]}
+    if ONLY_FAILED in str(view.get("profile")):
+        out["scope"] = "only the tests that failed before; run the whole test before you call it passing"
     if len(jobs) == 1:
         jobs[0].pop("target")
         return {**jobs[0], **out}
@@ -508,8 +615,8 @@ def pytest_workers(result: dict | None) -> int | None:
     return int(args[1]) if len(args) == 2 and args[0] == "-n" and args[1].isdigit() else None
 
 
-def is_local(view: dict) -> bool:
-    return any(job["target"] == LOCAL_TARGET for job in view["jobs"])
+def local_target(view: dict) -> dict | None:
+    return next((job["target"] for job in view["jobs"] if job["target"] in (LOCAL_TARGET, PARALLEL_TARGET)), None)
 
 
 def _view_or_waiting(load, request_id: str) -> tuple[dict | None, dict | None]:
@@ -525,7 +632,7 @@ def _view_or_waiting(load, request_id: str) -> tuple[dict | None, dict | None]:
 
 def fetch_result(service, request_id: str, wait_s: float = 0, log_lines: int = 0, *,
                  load=None, sleep=time.sleep) -> dict:
-    from mcp_server.local_runner import ensure_local_runner, runner_problem
+    from mcp_server.local_runner import runner_problem
     load = load or service.get_test_request
     deadline = time.monotonic() + max(0.0, min(float(wait_s), 55.0))
     while True:
@@ -535,13 +642,15 @@ def fetch_result(service, request_id: str, wait_s: float = 0, log_lines: int = 0
         if waiting["status"] not in ("needs_approval", "queued") or time.monotonic() >= deadline:
             return {**waiting, "request_id": request_id}
         sleep(WAITING_POLL_S)
-    if view["state"] == "queued" and is_local(view):
-        ensure_local_runner(service.base_url)
+    target = local_target(view)
+    if view["state"] == "queued" and target:
+        _start_runners(service.base_url, target)
     while view["state"] not in FINAL_STATES and time.monotonic() < deadline:
         sleep(1)
         view = load(request_id)
     out = describe(view)
-    if view["state"] == "queued" and is_local(view) and (problem := runner_problem()):
+    if view["state"] == "queued" and target and (
+            problem := runner_problem(1 if target == PARALLEL_TARGET else 0)):
         out["hint"] = problem
     if log_lines > 0:
         out["log"] = {job["job_id"]: log_tail(service, request_id, job, min(int(log_lines), 400))
