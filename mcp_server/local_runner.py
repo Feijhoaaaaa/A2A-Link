@@ -72,6 +72,13 @@ def runner_problem() -> str | None:
     return "The local runner is not running. " + " | ".join(lines[-3:])
 
 
+def _python() -> str:
+    """The server runs as "A2A Link.exe". A runner started with it inherits the caller's job object
+    and may then not start the process that guards the tests, so use the environment's Python."""
+    python = Path(sys.prefix) / "Scripts" / "python.exe"
+    return str(python) if os.name == "nt" and python.is_file() else sys.executable
+
+
 def ensure_local_runner(base_url: str) -> None:
     """Start the runner unless it is running. A lost race is harmless: the second one exits."""
     starting = runner_dir() / "starting"
@@ -85,7 +92,7 @@ def ensure_local_runner(base_url: str) -> None:
     starting.touch()
     env = {**os.environ, "PYTHONPATH": str(PROJECT)}
     options = {"cwd": PROJECT, "env": env, "stdin": subprocess.DEVNULL}
-    argv = [sys.executable, "-P", "-m", "mcp_server.local_runner", base_url]
+    argv = [_python(), "-P", "-m", "mcp_server.local_runner", base_url]
     with open(runner_dir() / "runner.log", "wb") as output:
         options.update(stdout=output, stderr=output)
         if os.name != "nt":

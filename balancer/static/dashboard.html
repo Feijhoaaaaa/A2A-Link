@@ -734,7 +734,7 @@
       '<p class="muted">An agent wants to add these tests. Approve one command, or let agents run any test command in that project without asking. Tests run with your own permissions.</p>' +
       rows.map(t => `<article class="ask" data-state="waiting"><div class="head"><strong>${esc(t.project)} · ${esc(t.name)}</strong>` +
         `<span>Time limit ${esc(t.timeout_s)} s</span></div><code>${esc(t.command.map(a => /^[\w@%+=:,.\/\\-]+$/.test(a) ? a : JSON.stringify(a)).join(" "))}</code>` +
-        `<small>Runs on: ${esc(t.runs_on || "this computer")} · Folder: ${esc(t.directory || "project root")}</small><div class="row"><button class="go" data-approval="${esc(t.id)}" data-do="approve">Approve</button>` +
+        `<small>Runs on: ${esc(t.runs_on || "this computer")} · Folder: ${esc(t.directory || "project root")}${(t.include || []).length ? ` · Copies files ignored by Git: ${esc(t.include.join(", "))}` : ""}${t.starts ? "<br>Starts right after you approve it, on the code from the moment the agent asked." : ""}</small><div class="row"><button class="go" data-approval="${esc(t.id)}" data-do="approve">Approve</button>` +
         `<button data-approval="${esc(t.id)}" data-do="trust">Always allow in ${esc(t.project)}</button>` +
         `<button data-approval="${esc(t.id)}" data-do="reject">Reject</button></div><p class="bad" role="alert" hidden></p></article>`).join("") : "";
     const link = document.querySelector('#rail a[href="#testsPage"]');

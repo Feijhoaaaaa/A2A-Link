@@ -59,6 +59,32 @@ def test_project_assigned_by_directory(tmp_path, monkeypatch):
             assert result.json()["selection"]["project"] == expected
 
 
+def test_clones_and_worktrees_belong_to_the_project(tmp_path, monkeypatch):
+    import json
+    import subprocess
+
+    def git(cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args], cwd=cwd,
+                       check=True, capture_output=True)
+    main = tmp_path / "Shop"
+    main.mkdir()
+    git(main, "init")
+    git(main, "commit", "--allow-empty", "-m", "x")
+    git(main, "remote", "add", "origin", "https://example.test/me/shop.git")
+    git(main, "worktree", "add", str(tmp_path / "elsewhere"))
+    clone, other = tmp_path / "shop-analysis", tmp_path / "other"
+    for folder in (clone, other):
+        folder.mkdir()
+        git(folder, "init")
+    git(clone, "remote", "add", "origin", "https://example.test/me/shop")
+    monkeypatch.setenv("A2A_LINK_PROJECTS", json.dumps({"Shop": str(main)}))
+    with TestClient(create_app(str(tmp_path / "db.sqlite"))) as client:
+        for folder, expected in ((tmp_path / "elsewhere", "Shop"), (clone, "Shop"), (other, "Unassigned")):
+            task = client.post("/tasks", json={"description": "x", "model_hint": "codex",
+                                               "selection": {"source_dir": str(folder)}}).json()
+            assert client.get(f"/tasks/{task['id']}").json()["project"] == expected
+
+
 def test_private_usage_requires_opt_in(tmp_path, monkeypatch):
     monkeypatch.delenv("A2A_LINK_READ_CODEX_USAGE", raising=False)
     monkeypatch.setattr("balancer.app.codex_windows", lambda: pytest.fail("Private sessions accessed"))

@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from balancer.test_summary import summarize
-from mcp_server.test_snapshot import create_snapshot
+from mcp_server.test_snapshot import SnapshotError, check_includes, create_snapshot
 
 PLATFORM = "windows" if os.name == "nt" else "linux"
 LOCAL_TARGET = {"labels": [PLATFORM, "local"]}
@@ -27,6 +27,9 @@ RETRY_S = 5
 MAX_PROBLEMS = 6  # in a row, before waiting is pointless
 FINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "lost", "partial"})
 MAX_WORKERS = 64
+MAX_OUTCOMES = 100
+START_LIMIT_S = 120  # between the approval and the request on the balancer
+WAITING_POLL_S = 3
 MAX_EARLIER = 200  # replaced commands, kept for queued jobs and the request history
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 
@@ -78,11 +81,13 @@ class TestCommand:
     directory: str = ""
     timeout_s: int = DEFAULT_TIMEOUT_S
     workers: int | None = None  # pytest processes; None: chosen by the runner
+    include: tuple[str, ...] = ()  # paths that Git ignores but the copy needs, from the project root
 
     def record(self) -> dict:
-        # "workers" only when set, so IDs of commands approved before it existed stay valid.
+        # The later fields only when set, so IDs of commands approved before it existed stay valid.
         return {"command": list(self.argv), "directory": self.directory, "timeout_s": self.timeout_s,
-                **({"workers": self.workers} if self.workers else {})}
+                **({"workers": self.workers} if self.workers else {}),
+                **({"include": list(self.include)} if self.include else {})}
 
     def same_command(self, other: "TestCommand | None") -> bool:
         """Equal in everything the user approves. The process count only changes the speed."""
@@ -90,7 +95,8 @@ class TestCommand:
 
     @classmethod
     def load(cls, raw: dict) -> "TestCommand":
-        return cls(tuple(raw["command"]), raw["directory"], raw["timeout_s"], raw.get("workers"))
+        return cls(tuple(raw["command"]), raw["directory"], raw["timeout_s"], raw.get("workers"),
+                   tuple(raw.get("include", ())))
 
 
 def check_name(name: str) -> str:
@@ -100,7 +106,7 @@ def check_name(name: str) -> str:
 
 
 def make_command(project: Project, argv: list[str], directory: str = "",
-                 timeout_s: int = DEFAULT_TIMEOUT_S) -> TestCommand:
+                 timeout_s: int = DEFAULT_TIMEOUT_S, include: list[str] | None = None) -> TestCommand:
     """Validate a proposed command and pin its program to an absolute path."""
     if (not isinstance(argv, list) or not argv
             or not all(isinstance(a, str) and a and "\0" not in a for a in argv)):
@@ -122,7 +128,25 @@ def make_command(project: Project, argv: list[str], directory: str = "",
         found = shutil.which(argv[0])
     if not found:
         raise TestCommandError(f"program not found: {argv[0]}")
-    return TestCommand((os.path.abspath(found), *argv[1:]), "" if relative == "." else relative, timeout_s)
+    return TestCommand((os.path.abspath(found), *argv[1:]), "" if relative == "." else relative, timeout_s,
+                       include=_check_include(project, include or []))
+
+
+def _check_include(project: Project, include: list[str]) -> tuple[str, ...]:
+    if not isinstance(include, list) or len(include) > 50 or not all(isinstance(p, str) for p in include):
+        raise TestCommandError("include must be a list of at most 50 paths")
+    paths = sorted({p.replace("\\", "/").removeprefix("./").rstrip("/") for p in include})
+    try:
+        check_includes(paths)
+    except SnapshotError as exc:
+        raise TestCommandError(str(exc)) from None
+    _need_includes(project, paths)
+    return tuple(paths)
+
+
+def _need_includes(project: Project, paths) -> None:
+    if missing := [p for p in paths if not (project.root / p).exists()]:
+        raise TestCommandError(f"include not found in {project.root}: {', '.join(missing)}")
 
 
 def set_workers(command: TestCommand, workers: int) -> TestCommand:
@@ -178,7 +202,8 @@ class TestStore:
             data = {}
         except ValueError as exc:
             raise TestCommandError(f"{self.path} is not valid JSON: {exc}") from None
-        return {"projects": data.get("projects", {}), "pending": data.get("pending", {})}
+        return {"projects": data.get("projects", {}), "pending": data.get("pending", {}),
+                "outcomes": data.get("outcomes", {})}
 
     @contextmanager
     def _locked(self):
@@ -228,22 +253,78 @@ class TestStore:
         proposal = profile_id(project.key, project.name, name, command)
         with self._locked():
             data = self._read()
+            runs = data["pending"].get(proposal, {}).get("runs", {})
             data["pending"][proposal] = {"key": project.key, "project": project.name, "name": name,
-                                         **command.record()}
+                                         **command.record(), **({"runs": runs} if runs else {})}
             self._write(data)
         return proposal
+
+    def start_when_approved(self, proposal: str, snapshot_sha256: str, url: str) -> str | None:
+        """Tie a copy of the code to a proposal. Returns the ID its test request will have."""
+        with self._locked():
+            data = self._read()
+            raw = data["pending"].get(proposal)
+            if raw is None:  # decided a moment ago
+                return None
+            runs = raw.setdefault("runs", {})
+            for request_id, run in runs.items():
+                if (run["snapshot"], run["url"]) == (snapshot_sha256, url):
+                    return request_id
+            request_id = str(uuid.uuid4())
+            runs[request_id] = {"snapshot": snapshot_sha256, "url": url}
+            self._write(data)
+            return request_id
+
+    def waiting(self, request_id: str) -> dict | None:
+        """The state of a request that the balancer does not know yet."""
+        data = self._read()
+        for proposal, raw in data["pending"].items():
+            if request_id in raw.get("runs", {}):
+                return {"status": "needs_approval", "approval_id": proposal, "test": raw["name"]}
+        outcome = data["outcomes"].get(request_id)
+        if outcome is None:
+            return None
+        if outcome["status"] == "queued" and time.time() - outcome["at"] > START_LIMIT_S:
+            return {"status": "error", "error": "the approved test did not start; call start_tests again"}
+        return {k: v for k, v in outcome.items() if k != "at"}
+
+    @staticmethod
+    def _settle(data: dict, request_id: str, **outcome) -> None:
+        data["outcomes"].pop(request_id, None)
+        data["outcomes"][request_id] = {**outcome, "at": time.time()}
+        for old in list(data["outcomes"])[:-MAX_OUTCOMES]:
+            del data["outcomes"][old]
+
+    def settle(self, request_id: str, **outcome) -> None:
+        with self._locked():
+            data = self._read()
+            self._settle(data, request_id, **outcome)
+            self._write(data)
+
+    def _accept(self, data: dict, proposal: str) -> list[dict]:
+        """Move a proposal to the approved commands; returns the runs that waited for it."""
+        raw = data["pending"].pop(proposal)
+        command = TestCommand.load(raw)
+        self._put(data, raw["key"], raw["project"], raw["name"], command)
+        profile = profile_id(raw["key"], data["projects"][raw["key"]]["name"], raw["name"], command)
+        runs = [{"request_id": request_id, "profile": profile, **run}
+                for request_id, run in raw.get("runs", {}).items()]
+        for run in runs:
+            self._settle(data, run["request_id"], status="queued")
+        return runs
 
     def pending(self) -> dict[str, dict]:
         return self._read()["pending"]
 
-    def approve(self, proposal: str) -> None:
+    def approve(self, proposal: str) -> list[dict]:
+        """Returns the waiting runs; pass them to ``start_runs``."""
         with self._locked():
             data = self._read()
-            raw = data["pending"].pop(proposal, None)
-            if raw is None:
+            if proposal not in data["pending"]:
                 raise TestCommandError(f"no pending test {proposal!r}")
-            self._put(data, raw["key"], raw["project"], raw["name"], TestCommand.load(raw))
+            runs = self._accept(data, proposal)
             self._write(data)
+            return runs
 
     @staticmethod
     def _put(data: dict, key: str, project_name: str, name: str, command: TestCommand) -> None:
@@ -269,8 +350,6 @@ class TestStore:
                 return False
             data = self._read()
             self._put(data, project.key, project.name, name, command)
-            data["pending"] = {k: raw for k, raw in data["pending"].items()
-                               if (raw["key"], raw["name"]) != (project.key, name)}
             self._write(data)
             return True
 
@@ -278,14 +357,12 @@ class TestStore:
         return [{"id": _project_id(key), "name": entry["name"], "tests": len(entry["tests"]),
                  "trusted": entry.get("trusted") is True} for key, entry in self._read()["projects"].items()]
 
-    def _trust(self, data: dict, key: str) -> None:
+    def _trust(self, data: dict, key: str) -> list[dict]:
         data["projects"][key]["trusted"] = True
-        for proposal, raw in list(data["pending"].items()):
-            if raw["key"] == key:
-                self._put(data, key, raw["project"], raw["name"], TestCommand.load(raw))
-                del data["pending"][proposal]
+        waiting = [proposal for proposal, raw in data["pending"].items() if raw["key"] == key]
+        return [run for proposal in waiting for run in self._accept(data, proposal)]
 
-    def trust_project_of(self, proposal: str) -> None:
+    def trust_project_of(self, proposal: str) -> list[dict]:
         """Approve this test and every later one of its project."""
         with self._locked():
             data = self._read()
@@ -293,25 +370,28 @@ class TestStore:
             if raw is None:
                 raise TestCommandError(f"no pending test {proposal!r}")
             data["projects"].setdefault(raw["key"], {"name": raw["project"], "tests": {}})
-            self._trust(data, raw["key"])
+            runs = self._trust(data, raw["key"])
             self._write(data)
+            return runs
 
-    def set_trusted(self, project_id: str, trusted: bool) -> None:
+    def set_trusted(self, project_id: str, trusted: bool) -> list[dict]:
         with self._locked():
             data = self._read()
             key = next((k for k in data["projects"] if _project_id(k) == project_id), None)
             if key is None:
                 raise TestCommandError(f"no project {project_id!r}")
-            if trusted:
-                self._trust(data, key)
-            else:
-                data["projects"][key]["trusted"] = False
+            runs = self._trust(data, key) if trusted else []
+            data["projects"][key]["trusted"] = trusted
             self._write(data)
+            return runs
 
     def reject(self, proposal: str) -> None:
         with self._locked():
             data = self._read()
-            if data["pending"].pop(proposal, None) is not None:
+            raw = data["pending"].pop(proposal, None)
+            if raw is not None:
+                for request_id in raw.get("runs", {}):
+                    self._settle(data, request_id, status="rejected", error="the user did not approve this test")
                 self._write(data)
 
     def names(self, profiles: list) -> list[dict | None]:
@@ -347,17 +427,48 @@ class TestStore:
 
 # --- requests ------------------------------------------------------------------------------
 
-def submit(service, project: Project, name: str, command: TestCommand, *, session_ref=None) -> dict:
-    """Snapshot the checkout and queue the approved command for the local runner."""
-    from mcp_server.local_runner import ensure_local_runner
-    artifact = create_snapshot(project.root, {}, link_home() / "participant-snapshots")
+def _upload_copy(service, project: Project, command: TestCommand) -> str:
+    _need_includes(project, command.include)
+    artifact = create_snapshot(project.root, {"snapshot": {"include": list(command.include)}},
+                               link_home() / "participant-snapshots")
     try:
         service.upload_test_snapshot(artifact.archive_path, artifact.sha256)
     finally:
         artifact.archive_path.unlink(missing_ok=True)
+    return artifact.sha256
+
+
+def run_after_approval(service, project: Project, proposal: str, command: TestCommand) -> str | None:
+    """Keep a copy of the current code, so the test starts by itself once the user approves it."""
+    return TestStore().start_when_approved(proposal, _upload_copy(service, project, command), service.base_url)
+
+
+def start_runs(runs: list[dict]) -> None:
+    """Queue the runs that waited for an approval. A failure is what the agent then reads."""
+    from mcp_server.issue_service import IssueService
+    from mcp_server.local_runner import ensure_local_runner
+    for run in runs:
+        try:
+            IssueService(run["url"]).create_test_request(
+                request_id=run["request_id"], snapshot_sha256=run["snapshot"], targets=[LOCAL_TARGET],
+                profile=run["profile"], session_ref=None)
+        except Exception as exc:  # the approval itself is already saved
+            TestStore().settle(run["request_id"], status="error",
+                               error=f"approved, but the test could not start: {type(exc).__name__}: {exc}")
+            continue
+        try:
+            ensure_local_runner(run["url"])
+        except OSError:
+            pass  # fetch_result starts it again
+
+
+def submit(service, project: Project, name: str, command: TestCommand, *, session_ref=None) -> dict:
+    """Snapshot the checkout and queue the approved command for the local runner."""
+    from mcp_server.local_runner import ensure_local_runner
+    sha256 = _upload_copy(service, project, command)
     request_id = str(uuid.uuid4())
     service.create_test_request(
-        request_id=request_id, snapshot_sha256=artifact.sha256, targets=[LOCAL_TARGET],
+        request_id=request_id, snapshot_sha256=sha256, targets=[LOCAL_TARGET],
         profile=profile_id(project.key, project.name, name, command), session_ref=session_ref)
     ensure_local_runner(service.base_url)
     return {"status": "queued", "request_id": request_id, "project": project.name, "test": name,
@@ -401,12 +512,29 @@ def is_local(view: dict) -> bool:
     return any(job["target"] == LOCAL_TARGET for job in view["jobs"])
 
 
+def _view_or_waiting(load, request_id: str) -> tuple[dict | None, dict | None]:
+    from mcp_server.issue_service import IssueAPIError
+    try:
+        return load(request_id), None
+    except IssueAPIError as exc:
+        waiting = TestStore().waiting(request_id) if exc.status_code == 404 else None
+        if waiting is None:
+            raise
+        return None, waiting
+
+
 def fetch_result(service, request_id: str, wait_s: float = 0, log_lines: int = 0, *,
                  load=None, sleep=time.sleep) -> dict:
     from mcp_server.local_runner import ensure_local_runner, runner_problem
     load = load or service.get_test_request
     deadline = time.monotonic() + max(0.0, min(float(wait_s), 55.0))
-    view = load(request_id)
+    while True:
+        view, waiting = _view_or_waiting(load, request_id)
+        if view is not None:
+            break
+        if waiting["status"] not in ("needs_approval", "queued") or time.monotonic() >= deadline:
+            return {**waiting, "request_id": request_id}
+        sleep(WAITING_POLL_S)
     if view["state"] == "queued" and is_local(view):
         ensure_local_runner(service.base_url)
     while view["state"] not in FINAL_STATES and time.monotonic() < deadline:
@@ -428,7 +556,7 @@ def wait_for_result(service, request_id: str) -> dict:
     while True:
         try:
             out = fetch_result(service, request_id, 55)
-            if out["status"] in FINAL_STATES:
+            if out["status"] in FINAL_STATES or out["status"] in ("rejected", "error"):
                 return out
             problems = problems + 1 if "hint" in out else 0
         except IssueAPIError as exc:

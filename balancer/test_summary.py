@@ -26,6 +26,22 @@ def clean(text: str) -> str:
     return "\n".join(line.rsplit("\r", 1)[-1].rstrip() for line in text.split("\n"))
 
 
+def _unindented(text: str) -> str:
+    """Pytest output that a wrapper script printed with a margin, without that margin."""
+    margin = re.search(r"^([ \t]+)=+ .+ =+$", text, re.M)
+    return re.sub(rf"^{re.escape(margin[1])}", "", text, flags=re.M) if margin else text
+
+
+def _totals(text: str, succeeded: bool) -> str | None:
+    """Pytest's own last count; after a failure, the last one that has failures.
+
+    A wrapper can print its own line below it, such as "1 failed: test-db.py".
+    """
+    found = _PYTEST_TOTALS.findall(text)
+    bad = [] if succeeded else [row for row in found if re.search(r"\d+ (?:failed|errors?)\b", row)]
+    return (bad or found or [None])[-1]
+
+
 def without_passing(text: str) -> str:
     return "\n".join(line for line in clean(text).split("\n") if not _PASSING.search(line))
 
@@ -69,9 +85,10 @@ def _pytest_failures(lines: list[str]) -> str | None:
 
 def summarize(stdout: str, stderr: str = "", *, succeeded: bool, error: str | None = None) -> dict:
     """``{"summary": counts, "failures": text}``; ``failures`` is absent when everything passed."""
-    lines = clean(stdout).split("\n")
-    err = clean(stderr).split("\n")
-    counts = next((line for line in [*reversed(lines), *reversed(err)] if _COUNTS.search(line)), "")
+    lines = _unindented(clean(stdout)).split("\n")
+    err = _unindented(clean(stderr)).split("\n")
+    counts = next((line for text in (lines, err) if (total := _totals("\n".join(text), succeeded))
+                   for line in reversed(text) if total in line), "") or next((line for line in [*reversed(lines), *reversed(err)] if _COUNTS.search(line)), "")
     rule = _RULE.match(counts)
     out = {"summary": (rule[1] if rule else counts.strip())[:300]
            or ("passed (no counts reported)" if succeeded else "failed before reporting any counts")}
@@ -89,8 +106,8 @@ def summarize(stdout: str, stderr: str = "", *, succeeded: bool, error: str | No
 
 def headline(result: dict | None) -> tuple[str | None, list[str]]:
     """One line for a list: the counts, and the names of failed tests."""
-    text = clean(f"{(result or {}).get('stdout_tail') or ''}\n{(result or {}).get('stderr_tail') or ''}")
-    totals = _PYTEST_TOTALS.findall(text)  # framed by "=" unless pytest runs with -q
-    counts = re.sub(r",? \d+ warnings?", "", totals[-1]) if totals else None
+    text = "\n".join(_unindented(clean((result or {}).get(name) or "")) for name in ("stdout_tail", "stderr_tail"))
+    total = _totals(text, (result or {}).get("exit_code") == 0)  # framed by "=" unless pytest runs with -q
+    counts = re.sub(r",? \d+ (?:warnings?|deselected)", "", total) if total else None
     names = re.findall(r"^(?:FAILED|ERROR) (\S+)", text, re.M)
     return counts, list(dict.fromkeys(name.rsplit("::", 1)[-1] for name in names))[:MAX_FAILURES]

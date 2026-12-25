@@ -185,6 +185,13 @@ class _Selection:
         return selected
 
 
+def check_includes(paths: list[str]) -> None:
+    """Refuse paths that a snapshot would leave out in any case, such as keys and .env files."""
+    selection = _Selection({"include": paths}, Path.cwd(), Path.cwd() / ".a2a-link-snapshots")
+    if refused := [path for path in paths if not selection.allows(path)]:
+        raise SnapshotError(f"protected files cannot be included: {', '.join(refused)}")
+
+
 def _records(data):
     start = 0
     while start < len(data):

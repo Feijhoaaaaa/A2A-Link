@@ -6,6 +6,7 @@ import shlex
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -22,7 +23,8 @@ from mcp_server.issue_service import IssueService
 from mcp_server.issue_runner import IssueRunner
 from mcp_server.balancer_startup import ensure_balancer
 from mcp_server.project_tests import (TestCommandError, TestStore, check_name,
-                                      fetch_result, find_project, make_command, runs_on, set_workers, submit)
+                                      fetch_result, find_project, make_command, run_after_approval, runs_on,
+                                      set_workers, start_runs, submit)
 from mcp_server.supervisor import SupervisorRuntime
 from balancer.updater import UpdateError, update_installation
 from mcp_server.terminal.executor import TerminalExecutor
@@ -74,7 +76,7 @@ def delegate_to_claude(prompt: str, cwd: str | None = None, wait_s: float = DEFA
                       isolation: str = "auto", title: str | None = None,
                       profile: str | None = None, model: str | None = None,
                       effort: str | None = None, selection_reason: str | None = None,
-                      skills: list[str] | None = None) -> dict:
+                      skills: list[str] | None = None, timeout_s: int | None = None) -> dict:
     """Deleguj całe zadanie do Claude Code (`claude -p`, edycje plików dozwolone).
 
     Podaj krótki title i selection_reason. profile według ryzyka: simple (rutyna),
@@ -87,6 +89,7 @@ def delegate_to_claude(prompt: str, cwd: str | None = None, wait_s: float = DEFA
     skills: ścieżki bezwzględne do potrzebnych plików SKILL.md. Claude startuje bez wtyczek
     i umiejętności użytkownika, więc wskaż tylko te, których zadanie wymaga.
     cwd: katalog projektu.
+    timeout_s: limit czasu zadania, 60-7200 s, domyślnie 600. Zwiększ przy dużym zadaniu.
     wait_s: sekundy czekania (maks. 55); przy "in_progress" użyj get_delegation_result.
     isolation: "auto" (osobny worktree na gałęzi a2a/<task_id>, gdy cwd jest w repozytorium
     z commitami), "worktree" (wymuś) albo "none" (wspólny katalog).
@@ -94,14 +97,14 @@ def delegate_to_claude(prompt: str, cwd: str | None = None, wait_s: float = DEFA
     """
     return _delegate("claude", prompt, cwd, wait_s, isolation, title=title, profile=profile,
                      model=model, effort=effort, selection_reason=selection_reason,
-                     skills=skills)
+                     skills=skills, timeout_s=timeout_s)
 
 
 def delegate_to_codex(prompt: str, cwd: str | None = None, wait_s: float = DEFAULT_WAIT_S,
                       isolation: str = "auto", title: str | None = None,
                       profile: str | None = None, model: str | None = None,
                       effort: str | None = None, selection_reason: str | None = None,
-                      skills: list[str] | None = None) -> dict:
+                      skills: list[str] | None = None, timeout_s: int | None = None) -> dict:
     """Deleguj całe zadanie do Codex CLI (`codex exec`, sandbox workspace-write).
 
     Podaj krótki title i selection_reason. profile według ryzyka: simple (rutyna),
@@ -114,6 +117,7 @@ def delegate_to_codex(prompt: str, cwd: str | None = None, wait_s: float = DEFAU
     skills: ścieżki bezwzględne do potrzebnych plików SKILL.md. Claude startuje bez wtyczek
     i umiejętności użytkownika, więc wskaż tylko te, których zadanie wymaga.
     cwd: katalog projektu.
+    timeout_s: limit czasu zadania, 60-7200 s, domyślnie 600. Zwiększ przy dużym zadaniu.
     wait_s: sekundy czekania (maks. 55); przy "in_progress" użyj get_delegation_result.
     isolation: "auto" (osobny worktree na gałęzi a2a/<task_id>, gdy cwd jest w repozytorium
     z commitami), "worktree" (wymuś) albo "none" (wspólny katalog).
@@ -121,7 +125,7 @@ def delegate_to_codex(prompt: str, cwd: str | None = None, wait_s: float = DEFAU
     """
     return _delegate("codex", prompt, cwd, wait_s, isolation, title=title, profile=profile,
                      model=model, effort=effort, selection_reason=selection_reason,
-                     skills=skills)
+                     skills=skills, timeout_s=timeout_s)
 
 
 def list_delegations(limit: int = 20) -> dict:
@@ -197,10 +201,18 @@ def _wait_command(request_id: str) -> str:
 
 
 def _proposed(cwd: str, name: str, command: list[str] | None, directory: str, timeout_s: int,
-              workers: int | None):
+              workers: int | None, include: list[str] | None):
     project = find_project(cwd)
     approved = TestStore().tests(project).get(check_name(name))
-    wanted = approved if command is None else make_command(project, command, directory, timeout_s)
+    if command is not None:
+        wanted = make_command(project, command, directory, timeout_s, include)
+        if include is None and approved and replace(wanted, include=approved.include).same_command(approved):
+            wanted = approved  # the same test, named again without its extra files
+    elif approved is not None and include is not None:
+        wanted = replace(make_command(project, list(approved.argv), approved.directory, approved.timeout_s, include),
+                         workers=approved.workers)
+    else:
+        wanted = approved
     if wanted is not None and workers is not None:
         wanted = set_workers(wanted, workers)
     elif wanted is not None and wanted.same_command(approved):
@@ -209,9 +221,10 @@ def _proposed(cwd: str, name: str, command: list[str] | None, directory: str, ti
 
 
 def _test_approval(ctx: Context, cwd: str, name: str, command: list[str] | None = None, directory: str = "",
-                   timeout_s: int = 3600, workers: int | None = None) -> NoApprovalNeeded | Elicit[ApproveTest]:
+                   timeout_s: int = 3600, workers: int | None = None,
+                   include: list[str] | None = None) -> NoApprovalNeeded | Elicit[ApproveTest]:
     try:
-        project, _, wanted = _proposed(cwd, name, command, directory, timeout_s, workers)
+        project, _, wanted = _proposed(cwd, name, command, directory, timeout_s, workers, include)
         allowed = wanted is None or TestStore().allows(project, name, wanted)
     except (TestCommandError, OSError):
         return NoApprovalNeeded()
@@ -221,7 +234,22 @@ def _test_approval(ctx: Context, cwd: str, name: str, command: list[str] | None 
     return Elicit(
         f"Agent chce dodać test „{name}” do projektu {project.name}:\n  {list(wanted.argv)!r}\n"
         f"w folderze: {wanted.directory or '(główny)'}, działa na: {runs_on(wanted)}, limit czasu: {wanted.timeout_s} s\n"
+        + (f"dołączone pliki pomijane przez Git: {', '.join(wanted.include)}\n" if wanted.include else "") +
         "Po zatwierdzeniu agenci będą go uruchamiać bez pytania. Zatwierdzić?", ApproveTest)
+
+
+def _wait_for_approval(project, proposal: str, command) -> dict:
+    """Fields that let the agent follow a test that starts once the user approves it."""
+    try:
+        with httpx.Client(base_url=BALANCER_URL, timeout=20) as client:
+            ensure_balancer(client, BALANCER_URL)
+        request_id = run_after_approval(ISSUES, project, proposal, command)
+    except Exception as exc:  # the proposal is saved, so the user can still approve it
+        log.warning("the test will not start by itself: %s", exc)
+        return {"starts_after_approval": False, "error": f"{type(exc).__name__}: {exc}"}
+    if request_id is None:
+        return {"starts_after_approval": False}
+    return {"starts_after_approval": True, "request_id": request_id, "wait": _wait_command(request_id)}
 
 
 def list_tests(cwd: str) -> dict:
@@ -244,7 +272,8 @@ def list_tests(cwd: str) -> dict:
 def start_tests(cwd: str, name: str,
                 approval: Annotated[ElicitationResult[ApproveTest], Resolve(_test_approval)],
                 command: list[str] | None = None, directory: str = "",
-                timeout_s: int = 3600, workers: int | None = None) -> dict:
+                timeout_s: int = 3600, workers: int | None = None,
+                include: list[str] | None = None) -> dict:
     """Uruchom testy projektu w tle na kopii obecnego kodu. Możesz od razu pracować dalej.
 
     Używaj do długich zestawów. Krótkie, pojedyncze testy uruchamiaj bezpośrednio.
@@ -254,14 +283,19 @@ def start_tests(cwd: str, name: str,
     Lista argumentów bez powłoki, np. [".venv/Scripts/python.exe", "-m", "pytest", "-q"].
     Kopia nie zawiera .venv ani node_modules, więc podaj interpreter ze środowiska projektu.
     directory: podfolder projektu, w którym działa polecenie.
+    include: pliki lub foldery pomijane przez Git, których testy potrzebują, liczone od głównego
+    folderu projektu, np. ["backend/app/data/catalogue.json"]. Są częścią zatwierdzanego testu.
+    Klucze, .env i podobne pliki są zawsze pomijane.
     workers: liczba procesów pytest. Domyślnie połowa rdzeni, gdy środowisko ma pytest-xdist.
     1 wyłącza podział: użyj, gdy testy dzielą bazę lub pliki albo przekraczają limity czasu tylko
     przy podziale. 0 przywraca wybór automatyczny. Wybór jest zapamiętany i nie wymaga zgody.
+    Przy "needs_approval" test ruszy sam po zgodzie użytkownika, na kodzie z chwili tego wywołania.
+    Nie wywołuj wtedy start_tests ponownie, tylko sprawdzaj request_id.
     Zwraca request_id. Wynik odbierz przez get_test_result.
     Możesz też uruchomić w tle polecenie z `wait`: zakończy się razem z testami i poda ten sam wynik.
     """
     try:
-        project, approved, wanted = _proposed(cwd, name, command, directory, timeout_s, workers)
+        project, approved, wanted = _proposed(cwd, name, command, directory, timeout_s, workers, include)
         if wanted is None:
             return {"status": "error", "error": f"unknown test {name!r}; pass command to add it",
                     "tests": list(TestStore().tests(project))}
@@ -272,7 +306,12 @@ def start_tests(cwd: str, name: str,
                 store.reject(proposal)
                 return {"status": "rejected", "error": "the user did not approve this test"}
             if not isinstance(approval, AcceptedElicitation) or not isinstance(approval.data, ApproveTest):
-                return {"status": "needs_approval", "approval_id": proposal, "command": list(wanted.argv),
+                waiting = _wait_for_approval(project, proposal, wanted)
+                if "request_id" not in waiting and store.allows(project, name, wanted):
+                    # Approved while the code was being copied, so nothing waited for it yet.
+                    sent = submit(ISSUES, project, name, wanted)
+                    return {**sent, "wait": _wait_command(sent["request_id"])}
+                return {"status": "needs_approval", **waiting, "approval_id": proposal, "command": list(wanted.argv),
                         "page": f"{BALANCER_URL}/dashboard#testsPage",
                         "hint": "Nie zatwierdzaj sam. Poproś użytkownika o zatwierdzenie na stronie Test jobs "
                                 "w panelu A2A Link albo w terminalu: "
@@ -280,10 +319,8 @@ def start_tests(cwd: str, name: str,
             if not approval.data.approve:
                 store.reject(proposal)
                 return {"status": "rejected", "error": "the user did not approve this test"}
-            if approval.data.whole_project:
-                store.trust_project_of(proposal)
-            else:
-                store.approve(proposal)
+            start_runs(store.trust_project_of(proposal) if approval.data.whole_project
+                       else store.approve(proposal))
         with httpx.Client(base_url=BALANCER_URL, timeout=20) as client:
             ensure_balancer(client, BALANCER_URL)
         sent = submit(ISSUES, project, name, wanted)
